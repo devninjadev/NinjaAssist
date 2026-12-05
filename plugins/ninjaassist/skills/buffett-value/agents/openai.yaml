@@ -1,0 +1,6 @@
+interface:
+  display_name: "버핏식 가치투자"
+  short_description: "버크셔 주주서한에서 기업을 평가하고 투자 고민을 풀 실마리를 찾습니다."
+  default_prompt: "$buffett-value 주주 입장에서 이 회사를 계속 보유할 이유와 판단을 바꿀 조건을 짚어 줘."
+policy:
+  allow_implicit_invocation: false

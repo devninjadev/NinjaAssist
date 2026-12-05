@@ -1,0 +1,4 @@
+interface:
+  display_name: "시장 위험 분석"
+  short_description: "주식·채권·신용·조달·유동성으로 시장 스트레스와 전이를 진단합니다."
+  default_prompt: "$market-risk-analysis로 최근 미국 주식시장 불안이 회사채와 단기 자금시장에도 번졌는지 확인해 줘."

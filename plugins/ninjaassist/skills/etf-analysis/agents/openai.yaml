@@ -1,0 +1,6 @@
+interface:
+  display_name: "ETF 분석"
+  short_description: "ETF 비용·보유종목·성과와 보글식 장기 투자, 레버리지 상품 구조를 분석합니다."
+  default_prompt: "$etf-analysis 두 ETF의 투자 대상과 비용을 비교해 줘."
+policy:
+  allow_implicit_invocation: false

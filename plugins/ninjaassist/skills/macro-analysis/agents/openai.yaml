@@ -1,0 +1,4 @@
+interface:
+  display_name: "거시경제 분석"
+  short_description: "지역 경기부터 세계경제까지 지표와 전망의 근거를 조사합니다."
+  default_prompt: "$macro-analysis 부산 제조업 경기가 전국과 어떻게 달라졌는지 최근 지표와 다음 분기 위험을 조사해 줘."

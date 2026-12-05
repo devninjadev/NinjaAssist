@@ -1,0 +1,4 @@
+interface:
+  display_name: "포트폴리오 상담"
+  short_description: "목표와 제약에 맞춰 자산배분·위험예산·켈리·리밸런싱을 검토합니다."
+  default_prompt: "$portfolio-consulting 내 포트폴리오의 노출과 위험을 점검하고, 목표에 맞는 자산배분 방법을 골라 줘."

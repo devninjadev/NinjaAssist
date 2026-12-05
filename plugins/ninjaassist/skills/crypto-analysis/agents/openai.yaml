@@ -1,0 +1,4 @@
+interface:
+  display_name: "크립토 분석"
+  short_description: "암호자산의 현물·파생, 온체인 지표와 토큰 경제·상환 구조를 분석합니다."
+  default_prompt: "$crypto-analysis ETH 가격·펀딩·온체인 수수료의 최근 변화를 비교해 줘."

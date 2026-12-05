@@ -1,0 +1,4 @@
+interface:
+  display_name: "포트폴리오 백테스트"
+  short_description: "자산배분과 벤치마크, 일시투자·분할매수, 전환 규칙의 과거 성과를 검증합니다."
+  default_prompt: "$portfolio-backtest로 주식 60%·채권 40%와 주식 100%의 과거 성과를 비교해 줘."

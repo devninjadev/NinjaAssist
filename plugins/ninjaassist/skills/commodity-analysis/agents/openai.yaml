@@ -1,0 +1,4 @@
+interface:
+  display_name: "원자재·상품 분석"
+  short_description: "석유·곡물·금속의 수급과 재고, 현물 가격과 선물곡선을 분석합니다."
+  default_prompt: "$commodity-analysis WTI 근월 스프레드와 미국 원유 재고를 대조해 가격 변화를 설명해 줘."

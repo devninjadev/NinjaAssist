@@ -1,0 +1,4 @@
+interface:
+  display_name: "산업 분석"
+  short_description: "산업의 밸류체인, 수급, 경쟁 구도와 병목 분석"
+  default_prompt: "$industry-analysis를 사용해 HBM 산업의 밸류체인과 병목을 분석하고, 증설이 실제 출하로 이어지는 조건을 확인해 줘."
