@@ -70,6 +70,20 @@ def mae(actual, predicted):
         raise InputError("MAE is nonfinite")
     return score
 
+def linear_regression(xs, ys):
+    if hasattr(statistics, "linear_regression"):
+        return statistics.linear_regression(xs, ys)
+    n = len(xs)
+    xbar = math.fsum(xs) / n
+    ybar = math.fsum(ys) / n
+    sxx = math.fsum((x - xbar) ** 2 for x in xs)
+    if sxx == 0.0:
+        raise statistics.StatisticsError("x is constant")
+    sxy = math.fsum((x - xbar) * (y - ybar) for x, y in zip(xs, ys))
+    slope = sxy / sxx
+    intercept = ybar - slope * xbar
+    return slope, intercept
+
 def run(path, cutoff):
     if not FEATURE_COLUMNS:
         raise InputError("FEATURE_COLUMNS must contain at least one feature")
@@ -96,7 +110,7 @@ def run(path, cutoff):
         xs = [row[feature] for row in train]
         if len(set(xs)) < 2:
             raise InputError(f"candidate {feature!r} is unusable: constant in training rows")
-        slope, intercept = statistics.linear_regression(
+        slope, intercept = linear_regression(
             xs, [row[TARGET_COLUMN] for row in train]
         )
         if not math.isfinite(slope) or not math.isfinite(intercept):
@@ -123,7 +137,7 @@ def run(path, cutoff):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Compare one-feature OLS candidates with a fixed baseline. The bundled example.csv is synthetic. Requires Python 3.10+.",
+        description="Compare one-feature OLS candidates with a fixed baseline. The bundled example.csv is synthetic. Requires Python 3.8+.",
         epilog=("month is the YYYY-MM forecast origin; the target is the next-period change; "
                 "features must be known at that origin. Blank required values omit a row. "
                 "Nonfinite values, duplicate months, and unsorted months are rejected. "

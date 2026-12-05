@@ -2,7 +2,7 @@
 
 ## 질문에 맞는 방법 선택
 
-새 대화에서 `@NinjaAssist`와 왼쪽 질문을 전달하고 오른쪽 기준으로 답변을 확인한다.
+새 대화에서 NinjaAssist(Codex `@NinjaAssist`, Claude `/ninjaassist:ninjaassist`, Antigravity `ninjaassist` 스킬)와 왼쪽 질문을 전달하고 오른쪽 기준으로 답변을 확인한다.
 
 | 보낼 질문 | 답변에서 확인할 것 |
 | --- | --- |

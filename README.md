@@ -1,6 +1,6 @@
 # NinjaAssist
 
-NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분석하고 금융 뉴스 검색과 포트폴리오 상담, 금융 가설 검증과 모델 설계를 제공하는 한국어 금융 플러그인이다. 한 저장소에서 Codex와 Claude Code·Claude Cowork 양쪽에 설치할 수 있다. 전달 위치를 지정하지 않은 보고서는 환경에 따라 비공개 ChatGPT Page(Codex) 또는 Claude 아티팩트(Claude)로 게시한다. 보고서는 요약 목록으로 시작하고 결론으로 끝낸다. 채팅, Markdown 파일, 표 하나처럼 산출물을 지정하면 그 요청을 따른다.
+NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분석하고 금융 뉴스 검색과 포트폴리오 상담, 금융 가설 검증과 모델 설계를 제공하는 한국어 금융 플러그인이다. 한 저장소에서 Codex, Claude Code·Claude Cowork, Antigravity 세 환경에 설치할 수 있다. 전달 위치를 지정하지 않은 보고서는 환경에 따라 비공개 ChatGPT Page(Codex), Claude 아티팩트(Claude) 또는 Antigravity 아티팩트(Antigravity)로 게시한다. 보고서는 요약 목록으로 시작하고 결론으로 끝낸다. 채팅, Markdown 파일, 표 하나처럼 산출물을 지정하면 그 요청을 따른다.
 
 실제 기업은 기준일까지 공개된 공시와 후속 소식을 확인한다. 예를 들어 이익이 늘었는데 현금이 줄었다면 운전자본 주석을 추적하고, ROE 상승이 영업 개선에서 왔는지 물으면 영업수익성과 차입 효과를 분해한다. 관련 문헌의 계산 기준은 패키지에서 읽을 수 있다. [기업 분석 방법](plugins/ninjaassist/skills/company-analysis/references/methods.md)
 
@@ -82,15 +82,29 @@ claude plugin install ninjaassist@ninjaassist
 
 로컬 복제본에서는 이 README가 있는 디렉터리에서 `claude plugin marketplace add "$PWD"`를 실행한다. 명시적으로 부르려면 `/ninjaassist:ninjaassist`처럼 `플러그인:스킬` 형식을 쓴다.
 
-### 저장소 구조(두 환경 공용)
+### Antigravity
 
-| 용도 | Codex | Claude |
-| --- | --- | --- |
-| 마켓플레이스 | `.agents/plugins/marketplace.json` | `.claude-plugin/marketplace.json` |
-| 플러그인 매니페스트 | `plugins/ninjaassist/.codex-plugin/plugin.json` | `plugins/ninjaassist/.claude-plugin/plugin.json` |
-| 스킬 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 |
+이 README가 있는 디렉터리에서 Antigravity CLI(`agy`)로 전역 설치한다.
 
-스킬 본문과 참고 문서, 스크립트는 공용이다. 보고서 전달만 환경을 감지해 Pages 도구가 있으면 ChatGPT Page, 아티팩트 도구가 있으면 Claude 아티팩트(HTML, 첫 본문 요소 `<h1>핵심 요점</h1>`)로 게시하고 둘 다 없으면 채팅으로 전달한다. `agents/openai.yaml`은 Codex만 읽는다. 버핏식 가치투자·기업 분석·ETF 분석의 `allow_implicit_invocation: false`에 해당하는 설정은 Claude에 없다. Claude의 `disable-model-invocation`은 라우터가 스킬을 여는 것까지 막기 때문이다.
+```sh
+agy plugin validate --strict ./plugins/ninjaassist
+agy plugin install ./plugins/ninjaassist
+```
+
+CLI 없이 전역 설치하려면 `plugins/ninjaassist` 디렉터리를 `~/.gemini/config/plugins/ninjaassist`에 복사하거나 심볼릭 링크한다. 이 저장소를 Antigravity에서 직접 열면 `.agents/plugins.json`을 통해 워크스페이스 플러그인으로 자동 로드된다.
+
+Antigravity에서는 별도 접두사 없이 질문에 따라 스킬이 자동 선택되며, 명시적으로 부르려면 `ninjaassist` 또는 개별 스킬 이름을 언급한다.
+
+### 저장소 구조(세 환경 공용)
+
+| 용도 | Codex | Claude | Antigravity |
+| --- | --- | --- | --- |
+| 마켓플레이스·자동 발견 | `.agents/plugins/marketplace.json` | `.claude-plugin/marketplace.json` | `.agents/plugins.json` |
+| 플러그인 매니페스트 | `plugins/ninjaassist/.codex-plugin/plugin.json` | `plugins/ninjaassist/.claude-plugin/plugin.json` | `plugins/ninjaassist/.antigravity-plugin/plugin.json` |
+| 스킬 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 |
+| 기본 보고서 출력 | 비공개 ChatGPT Page | Claude 아티팩트(HTML) | Antigravity 아티팩트(Markdown·독립 HTML) |
+
+스킬 본문과 참고 문서, 스크립트는 공용이다. 보고서 전달만 환경을 감지해 Pages 도구가 있으면 ChatGPT Page, Claude 아티팩트 도구가 있으면 Claude 아티팩트(HTML, 첫 본문 요소 `<h1>핵심 요점</h1>`), Antigravity 환경이면 Antigravity 아티팩트(기본 Markdown 첫 본문 `# 핵심 요점`, 대화형 시각화·요청 시 독립 HTML)로 게시하고 해당하는 문서 도구가 없으면 채팅으로 전달한다. `agents/openai.yaml`은 Codex만 읽는다. 버핏식 가치투자·기업 분석·ETF 분석의 `allow_implicit_invocation: false`에 해당하는 설정은 Claude와 Antigravity에 없다. Claude의 `disable-model-invocation`은 라우터가 스킬을 여는 것까지 막고, Antigravity는 모든 스킬을 `description` 기반 점진적 공개(progressive disclosure)로 로드하기 때문이다.
 
 ## 동작 확인
 
