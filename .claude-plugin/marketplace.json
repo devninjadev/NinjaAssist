@@ -1,0 +1,15 @@
+{
+  "name": "ninjaassist",
+  "owner": { "name": "NinjaAssist" },
+  "metadata": {
+    "description": "한국어 금융 분석 플러그인 NinjaAssist의 Claude 마켓플레이스"
+  },
+  "plugins": [
+    {
+      "name": "ninjaassist",
+      "source": "./plugins/ninjaassist",
+      "description": "거시경제·산업·기업·ETF·원자재·크립토 분석, 금융 뉴스 검색, 시장 위험 진단, 버핏식 가치투자 상담, 포트폴리오 설계와 백테스트를 제공하는 한국어 금융 스킬 모음.",
+      "category": "finance"
+    }
+  ]
+}

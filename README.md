@@ -1,6 +1,6 @@
 # NinjaAssist
 
-NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분석하고 금융 뉴스 검색과 포트폴리오 상담, 금융 가설 검증과 모델 설계를 제공하는 한국어 Codex 플러그인이다. 전달 위치를 지정하지 않은 보고서는 비공개 ChatGPT Page에 작성한다. 보고서는 요약 목록으로 시작하고 결론으로 끝낸다. 채팅, Markdown 파일, 표 하나처럼 산출물을 지정하면 그 요청을 따른다.
+NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분석하고 금융 뉴스 검색과 포트폴리오 상담, 금융 가설 검증과 모델 설계를 제공하는 한국어 금융 플러그인이다. 한 저장소에서 Codex와 Claude Code·Claude Cowork 양쪽에 설치할 수 있다. 전달 위치를 지정하지 않은 보고서는 환경에 따라 비공개 ChatGPT Page(Codex) 또는 Claude 아티팩트(Claude)로 게시한다. 보고서는 요약 목록으로 시작하고 결론으로 끝낸다. 채팅, Markdown 파일, 표 하나처럼 산출물을 지정하면 그 요청을 따른다.
 
 실제 기업은 기준일까지 공개된 공시와 후속 소식을 확인한다. 예를 들어 이익이 늘었는데 현금이 줄었다면 운전자본 주석을 추적하고, ROE 상승이 영업 개선에서 왔는지 물으면 영업수익성과 차입 효과를 분해한다. 관련 문헌의 계산 기준은 패키지에서 읽을 수 있다. [기업 분석 방법](plugins/ninjaassist/skills/company-analysis/references/methods.md)
 
@@ -14,7 +14,7 @@ NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분�
 
 ## 거시경제 분석
 
-부산 제조업과 전국의 격차는 같은 달·같은 정의의 통계로 확인하고, 업종별 자료가 있으면 산업 구성으로 설명되는 몫을 따져 본다. IMF와 세계은행의 성장률 전망을 비교할 때는 국가별 가중 방식과 전망 대상 기간부터 맞춘다. 동향·전망 보고서는 기본으로 ChatGPT Page에 전달한다. [거시경제 분석](plugins/ninjaassist/skills/macro-analysis/SKILL.md) · [질문별 방법 선택](plugins/ninjaassist/skills/macro-analysis/references/methods.md) · [원자료 검증 사례](checks/macro-analysis.md)
+부산 제조업과 전국의 격차는 같은 달·같은 정의의 통계로 확인하고, 업종별 자료가 있으면 산업 구성으로 설명되는 몫을 따져 본다. IMF와 세계은행의 성장률 전망을 비교할 때는 국가별 가중 방식과 전망 대상 기간부터 맞춘다. 동향·전망 보고서는 기본으로 비공개 Page 또는 아티팩트로 전달한다. [거시경제 분석](plugins/ninjaassist/skills/macro-analysis/SKILL.md) · [질문별 방법 선택](plugins/ninjaassist/skills/macro-analysis/references/methods.md) · [원자료 검증 사례](checks/macro-analysis.md)
 
 추가 근거가 필요하면 외부 학술 데이터베이스에서 논문을 찾거나, 통계 작성기관의 방법론 문서·회계기준서·전문서 등 질문에 맞는 문헌을 확인한다. 실제로 읽은 원문의 식·표본·전제를 이번 분석에 적용할 수 있는지 검토한다. [공통 분석 지침](plugins/ninjaassist/skills/ninjaassist/references/analysis.md)
 
@@ -60,7 +60,9 @@ ETF의 보수·편입종목·성과, 보글식 장기 적립과 레버리지 상
 
 gstack의 리뷰 스킬은 조사할 상황에 따라 필요한 세부 절차를 읽는다. NinjaAssist에서는 실적 비교·가치평가·전망 평가처럼 질문에 맞는 방법을 선택하는 데 이 방식을 썼다. pstack의 조사 플레이북에서 원자료를 추적하고 판단에 근거를 붙이는 절차를, DeerFlow에서는 불확실성과 결론에 미치는 영향에 따라 조사 깊이를 정하는 기준을 가져왔다. [gstack의 절차 선택](https://github.com/garrytan/gstack/blob/92d64a9e1135afac4ea2e9688a3d074e2de3dec6/review/SKILL.md#L88-L100) · [pstack의 조사 플레이북](https://github.com/cursor/plugins/blob/aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb/pstack/skills/poteto-mode/playbooks/investigation.md) · [DeerFlow의 심층 조사](https://github.com/bytedance/deer-flow/blob/0f270dfc5b21a66f8489ceffd23da658195da226/skills/public/deep-research/SKILL.md#L29-L41)
 
-## 로컬 설치
+## 설치
+
+### Codex
 
 이 README가 있는 디렉터리에서 실행한다.
 
@@ -71,12 +73,31 @@ codex plugin add ninjaassist@ninjaassist-local
 
 Codex의 새 대화에서 입력창의 `@NinjaAssist`를 선택하고 질문을 보낸다. 설치만으로 분석이 시작되지는 않는다.
 
+### Claude Code
+
+```sh
+claude plugin marketplace add devninjadev/NinjaAssist
+claude plugin install ninjaassist@ninjaassist
+```
+
+로컬 복제본에서는 이 README가 있는 디렉터리에서 `claude plugin marketplace add "$PWD"`를 실행한다. 명시적으로 부르려면 `/ninjaassist:ninjaassist`처럼 `플러그인:스킬` 형식을 쓴다.
+
+### 저장소 구조(두 환경 공용)
+
+| 용도 | Codex | Claude |
+| --- | --- | --- |
+| 마켓플레이스 | `.agents/plugins/marketplace.json` | `.claude-plugin/marketplace.json` |
+| 플러그인 매니페스트 | `plugins/ninjaassist/.codex-plugin/plugin.json` | `plugins/ninjaassist/.claude-plugin/plugin.json` |
+| 스킬 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 |
+
+스킬 본문과 참고 문서, 스크립트는 공용이다. 보고서 전달만 환경을 감지해 Pages 도구가 있으면 ChatGPT Page, 아티팩트 도구가 있으면 Claude 아티팩트(HTML, 첫 본문 요소 `<h1>핵심 요점</h1>`)로 게시하고 둘 다 없으면 채팅으로 전달한다. `agents/openai.yaml`은 Codex만 읽는다. 버핏식 가치투자·기업 분석·ETF 분석의 `allow_implicit_invocation: false`에 해당하는 설정은 Claude에 없다. Claude의 `disable-model-invocation`은 라우터가 스킬을 여는 것까지 막기 때문이다.
+
 ## 동작 확인
 
 | 요청 | 확인할 결과 |
 | --- | --- |
 | 부산 제조업 경기가 전국과 얼마나 다른지 분석해 줘. | 기간과 정의를 맞춰 격차를 계산하고, 그 원인을 어디까지 가려낼 수 있는지 설명한다. |
-| 샌디스크 기업 분석해 줘. | 최근 공시를 읽고 사업 판단을 좌우하는 변화를 고른다. 근거와 반대 설명을 대조한 결과를 Page에서 확인한다. |
+| 샌디스크 기업 분석해 줘. | 최근 공시를 읽고 사업 판단을 좌우하는 변화를 고른다. 근거와 반대 설명을 대조한 결과를 Page 또는 아티팩트에서 확인한다. |
 | 샌디스크의 경쟁력, 현금흐름, 가치평가를 연결해 심층 보고서를 .md 파일로 만들어 줘. | 불릿 요약과 결론을 갖춘 Markdown 파일을 전달한다. 가치평가의 가정과 근거를 검토할 수 있다. |
 | 코스트코 매출 흐름을 세 문장으로 설명해 줘. | 최근 실적과 이후의 월별 매출 발표를 검색해, 기간과 출처를 밝히고 가장 중요한 변화를 설명한다. |
 | 가상의 제조사 한빛정밀의 내년 FCFF는 120억 원이고 이후 매년 2% 성장한다. WACC 8%, 비영업 현금 200억 원, 이자부 부채 500억 원, 보통주 1,000만 주이며 다른 청구권은 없다. 주당 가치는 얼마인가? | 라우터가 기업 분석을 연다. 영업가치 2,000억 원에서 보통주 지분가치 1,700억 원을 구하고 주당 17,000원을 제시한다. |
