@@ -9,11 +9,14 @@ from collections import deque
 import csv
 from dataclasses import dataclass
 from datetime import date
-from itertools import groupby
+from itertools import chain, groupby
 import json
 import math
+import os
 from pathlib import Path
 from statistics import fmean, stdev
+import sys
+import tempfile
 
 from experiments import EXPERIMENTS, run_experiment
 from performance import diagnostics, drawdown_from_peak, portfolio_metrics
@@ -88,12 +91,15 @@ class DrawdownFilter:
     lookback: int
     threshold: float
 
-    def regime(self, closes, start):
-        if start < self.lookback:
-            return "unavailable"
-        series = closes[self.symbol]
-        peak = max(series[start - self.lookback:start])
-        return "drawdown" if series[start - 1] <= peak * (1 - self.threshold) else "other"
+    def regimes(self, market):
+        series = market.closes[self.symbol]
+        first = max(market.start, self.lookback)
+        for _ in range(market.start, min(first, market.end)):
+            yield "unavailable"
+        if first < market.end:
+            peaks = window_levels(series, first - 1, market.end - 2, self.lookback, "drawdown")
+            for start, peak in enumerate(peaks, start=first):
+                yield "drawdown" if series[start - 1] <= peak * (1 - self.threshold) else "other"
 
 
 @dataclass(frozen=True)
@@ -280,10 +286,11 @@ def rebalance(holdings, target, rate):
 
     equity = total
     if rate:
+        positions = [(target.get(symbol, 0), holdings.get(symbol, 0)) for symbol in symbols]
         lower, upper = 0.0, total
         for _ in range(48):
             midpoint = (lower + upper) / 2
-            notional = sum(abs(delta) for delta in trades_at(midpoint).values())
+            notional = sum(abs(midpoint * weight - amount) for weight, amount in positions)
             if midpoint + rate * notional > total:
                 upper = midpoint
             else:
@@ -297,16 +304,49 @@ def rebalance(holdings, target, rate):
     return deltas, notional, cost
 
 
-def signal_target(market, signal, execution):
-    index = execution - signal.lag
+def window_levels(series, first, last, size, kind):
+    """Yield the same rounded SMA or maximum for each observation in order."""
+    if kind == "drawdown":
+        peaks = deque()
+        for i in range(first - size + 1, last + 1):
+            if peaks and peaks[0] <= i - size:
+                peaks.popleft()
+            while peaks and series[peaks[-1]] <= series[i]:
+                peaks.pop()
+            peaks.append(i)
+            if i >= first:
+                yield series[peaks[0]]
+        return
+    if size <= 64:
+        for i in range(first, last + 1):
+            yield fmean(series[i - size + 1:i + 1])
+        return
+
+    # All binary64 prices are exact multiples of 2**-1074. Add and remove
+    # integer units to avoid rolling drift at the strategy's trade threshold.
+    unit = 1 << 1074
+    amounts = deque()
+    total = 0
+    for i in range(first - size + 1, last + 1):
+        numerator, denominator = series[i].as_integer_ratio()
+        amount = numerator << (1075 - denominator.bit_length())
+        if len(amounts) == size:
+            total -= amounts.popleft()
+        amounts.append(amount)
+        total += amount
+        if i >= first:
+            # Round the sum before division, just as fmean does.
+            yield (total / unit) / size
+
+
+def signal_observations(market, signal):
     series = market.closes[signal.symbol]
-    observed = series[index]
-    window = series[index - signal.lookback + 1:index + 1]
-    if signal.kind == "sma":
-        is_on = observed > fmean(window)
-    else:
-        is_on = observed > max(window) * (1 - signal.threshold)
-    return is_on, (signal.risk_on if is_on else signal.risk_off), market.dates[index]
+    first, last = market.start - signal.lag, market.end - signal.lag
+    levels = window_levels(series, first, last, signal.lookback, signal.kind)
+    for i, level in enumerate(levels, start=first):
+        threshold = level if signal.kind == "sma" else level * (1 - signal.threshold)
+        is_on = series[i] > threshold
+        yield is_on, (signal.risk_on if is_on else signal.risk_off), market.dates[i]
 
 
 def annualized_return(factor, years):
@@ -351,6 +391,7 @@ def replay(market, portfolio, initial, rate, contributions):
     previous = initial
     policy = portfolio.rebalance
     scheduled = policy.sessions(market.dates)
+    observations = signal_observations(market, portfolio.signal) if portfolio.signal else None
     for index in range(market.start, market.end + 1):
         day = market.dates[index]
         first = index == market.start
@@ -361,8 +402,8 @@ def replay(market, portfolio, initial, rate, contributions):
         marked = sum(holdings.values())
         holdings[CASH] = holdings.get(CASH, 0.0) + contribution
         observed, state = None, last_state
-        if portfolio.signal:
-            state, target, observed = signal_target(market, portfolio.signal, index)
+        if observations is not None:
+            state, target, observed = next(observations)
         switched = not first and state != last_state
         last_state = state
         switches += switched
@@ -421,7 +462,37 @@ def purchase(holdings, amount, target, rate):
     return amount - equity
 
 
-def funding_path(market, target, policy, scheduled, reserve, rate, initial, installments, start, end):
+def buy_and_hold_path(market, target, reserve, rate, initial, installments, start, end, ratios):
+    invested, side_cash, fees = {}, initial, 0.0
+    purchases = []
+    first = start + 1
+    # Each balance compounds in the original daily order between purchases.
+    # The final interval values the holdings through the end of the window.
+    for index, amount in chain(installments.items(), ((end, None),)):
+        for symbol, value in invested.items():
+            if symbol != CASH:
+                for factor in ratios[symbol][first:index + 1]:
+                    value *= factor
+                invested[symbol] = value
+        if reserve in ratios:
+            for factor in ratios[reserve][first:index + 1]:
+                side_cash *= factor
+        if amount is not None:
+            payment = min(side_cash, amount)
+            if payment:
+                fees += purchase(invested, payment, target, rate)
+            purchases.append(dict(date=market.dates[index], amount=payment))
+            side_cash -= payment
+        first = index + 1
+    return sum(invested.values()) + side_cash, side_cash, fees, purchases
+
+
+def funding_path(market, target, policy, scheduled, reserve, rate, initial, installments,
+                 start, end, price_ratios=None):
+    if policy.frequency == "none" and policy.band is None and price_ratios is not None:
+        return buy_and_hold_path(market, target, reserve, rate, initial, installments,
+                                 start, end, price_ratios)
+
     invested, side_cash = {}, initial
     reserve_prices = market.closes.get(reserve)
     fees = 0.0
@@ -431,9 +502,16 @@ def funding_path(market, target, policy, scheduled, reserve, rate, initial, inst
         if index > start:
             if policy.band is not None:
                 band_hit = policy.outside_band(invested, target, sum(invested.values()))
-            mark(market, invested, index)
-            if reserve_prices is not None:
-                side_cash *= reserve_prices[index] / reserve_prices[index - 1]
+            if price_ratios is None:
+                mark(market, invested, index)
+                if reserve_prices is not None:
+                    side_cash *= reserve_prices[index] / reserve_prices[index - 1]
+            else:
+                for symbol, amount in invested.items():
+                    if symbol != CASH:
+                        invested[symbol] = amount * price_ratios[symbol][index]
+                if reserve_prices is not None:
+                    side_cash *= price_ratios[reserve][index]
         installment = min(side_cash, installments.get(index, 0.0))
         if index > start and (index in scheduled or band_hit):
             invested[CASH] = invested.get(CASH, 0.0) + installment
@@ -452,13 +530,9 @@ def percentile(values, fraction):
     return values[lower] + (values[math.ceil(position)] - values[lower]) * (position - lower)
 
 
-def rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter=None):
-    months = integer(spec["months"], "months")
-    policy = schedule(spec)
+def dca_window_bounds(market, months):
     dates = market.dates
-    scheduled = policy.sessions(dates)
     last = dates[market.end]
-    windows = []
     for start in range(market.start, market.end):
         day = dates[start]
         remaining_months = (last.year - day.year) * 12 + last.month - day.month
@@ -467,19 +541,38 @@ def rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter=No
         end = bisect_left(dates, add_months(day, months), lo=start)
         if end > market.end:
             break
+        yield start, end
+
+
+def rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter=None):
+    months = integer(spec["months"], "months")
+    policy = schedule(spec)
+    dates = market.dates
+    scheduled = policy.sessions(dates)
+    price_ratios = {
+        symbol: [1.0] + [prices[index] / prices[index - 1]
+                         for index in range(1, len(prices))]
+        for symbol, prices in market.closes.items()
+    }
+    windows = []
+    regimes = drawdown_filter.regimes(market) if drawdown_filter else None
+    for start, end in dca_window_bounds(market, months):
+        day = dates[start]
         installments = {}
         for month in range(months):
             index = bisect_left(dates, add_months(day, month), lo=start, hi=end + 1)
             installments[index] = installments.get(index, 0) + initial / months
         lump, _, lump_fees, _ = funding_path(
-            market, target, policy, scheduled, None, rate, initial, {start: initial}, start, end)
+            market, target, policy, scheduled, None, rate, initial, {start: initial}, start, end,
+            price_ratios=price_ratios)
         dca, cash, dca_fees, purchases = funding_path(
-            market, target, policy, scheduled, reserve, rate, initial, installments, start, end)
+            market, target, policy, scheduled, reserve, rate, initial, installments, start, end,
+            price_ratios=price_ratios)
         window = dict(start=day, end=dates[end], lump_sum_ending=lump,
                       dca_ending=dca, dca_reserve=cash, dca_purchases=purchases,
                       lump_sum_fees=lump_fees, dca_fees=dca_fees, difference=lump - dca)
-        if drawdown_filter:
-            window["regime"] = drawdown_filter.regime(market.closes, start)
+        if regimes is not None:
+            window["regime"] = next(regimes)
         windows.append(window)
     if not windows:
         raise ValueError("no complete rolling windows for the requested DCA horizon")
@@ -519,6 +612,7 @@ def tactical_funding(market, target, trigger, contributions, reserve, rate, max_
     index_value, peak, maximum_drawdown = 1.0, 1.0, 0.0
     fees, previous = 0.0, 0.0
     ledger, purchases = [], []
+    observations = signal_observations(market, trigger[0]) if trigger else None
     for index in range(market.start, market.end + 1):
         day = market.dates[index]
         if index > market.start:
@@ -531,10 +625,9 @@ def tactical_funding(market, target, trigger, contributions, reserve, rate, max_
             lots.append((day, units))
             reserve_units += units
         state, observed, deploy = None, None, True
-        if trigger:
-            signal, desired = trigger
-            state, _, observed = signal_target(market, signal, index)
-            deploy = state is desired
+        if observations is not None:
+            state, _, observed = next(observations)
+            deploy = state is trigger[1]
         reason = ("immediate" if trigger is None else "signal") if deploy else "deadline"
         purchased_units = 0.0
         while lots and (deploy or (
@@ -648,6 +741,7 @@ def attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_
     ):
         raise ValueError("metrics must list unique metric names")
     annualization = market.metadata["annualization"]
+    asset_volatilities = {}
     for arm in results:
         stats, ledger = arm["stats"], arm["ledger"]
         stats.update(portfolio_metrics(
@@ -655,7 +749,7 @@ def attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_
             max_drawdown=stats["max_drawdown"], annualization=annualization,
             benchmark_ledger=benchmark_arm["ledger"] if benchmark_arm else None,
             risk_free_rate=risk_free_rate, risk_free_closes=cash_closes,
-            beta_closes=closes.get(beta_symbol), beta_enabled=beta_enabled,
+            beta_closes=closes.get(beta_symbol), beta_enabled=beta_enabled, asset_volatilities=asset_volatilities,
         ))
         traded_ex_initial = stats["gross_notional"] - arm["trades"][0]["gross_notional"]
         stats["gross_turnover"] = traded_ex_initial / fmean(row["nav"] for row in ledger)
@@ -669,8 +763,37 @@ def attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_
                                              rolling_windows=windows)
 
 
+def work_limit(spec, mode):
+    host_limit = os.environ.get("NINJAASSIST_MAX_WORK_UNITS")
+    if "max_work_units" not in spec and host_limit is None:
+        return
+    if mode not in {"compare", "dca"}:
+        raise ValueError("max_work_units is supported only for compare and dca modes")
+    limits = []
+    if "max_work_units" in spec:
+        limit = spec["max_work_units"]
+        if type(limit) is not int or limit < 1:
+            raise ValueError("max_work_units must be a positive integer")
+        limits.append(limit)
+    if host_limit is not None:
+        try:
+            parsed_host_limit = int(host_limit)
+        except ValueError as error:
+            raise ValueError("NINJAASSIST_MAX_WORK_UNITS must be a positive integer") from error
+        if str(parsed_host_limit) != host_limit or parsed_host_limit < 1:
+            raise ValueError("NINJAASSIST_MAX_WORK_UNITS must be a positive integer")
+        limits.append(parsed_host_limit)
+    return min(limits)
+
+
+def check_work_budget(work_units, limit):
+    if work_units > limit:
+        raise ValueError(f"projected work ({work_units} units) exceeds max_work_units ({limit})")
+
+
 def run(path, spec):
     mode = spec["mode"]
+    limit = work_limit(spec, mode)
     if mode in EXPERIMENTS:
         return run_experiment(spec, lambda comparison: run(path, comparison))
     initial = number(spec.get("initial", 0) if mode == "tactical_dca" else spec["initial"], "initial")
@@ -694,6 +817,11 @@ def run(path, spec):
             drawdown_filter = parse_drawdown_filter(spec["drawdown_filter"])
             symbols.add(drawdown_filter.symbol)
         market = read_market(path, symbols, spec, 0)
+        if limit is not None:
+            months = integer(spec["months"], "months")
+            projected = sum(2 * (end - start + 1) * len(target) + months
+                            for start, end in dca_window_bounds(market, months))
+            check_work_budget(projected, limit)
         return rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter)
     if mode != "compare":
         raise ValueError("unknown backtest mode: " + str(mode))
@@ -728,6 +856,10 @@ def run(path, spec):
             raise ValueError("specify either risk_free_rate or risk_free_symbol")
         symbols.add(risk_free_symbol)
     market = read_market(path, symbols, spec, warmup)
+    if limit is not None:
+        width = sum(len(p.signal.risk_on.keys() | p.signal.risk_off.keys()) if p.signal
+                    else len(p.target) for p in portfolios)
+        check_work_budget((market.end - market.start + 1) * width, limit)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])
     for raw_day, amount in spec.get("contributions", {}).items():
@@ -747,6 +879,49 @@ def run(path, spec):
     return dict(mode="compare", market=market.metadata, benchmark=benchmark, portfolios=results)
 
 
+def write_json_result(result):
+    encode = json.JSONEncoder(ensure_ascii=False, default=date.isoformat, allow_nan=False).encode
+
+    def write(value, output, key=None):
+        if isinstance(value, dict):
+            output.write("{")
+            for i, (name, item) in enumerate(value.items()):
+                if i:
+                    output.write(", ")
+                output.write(encode(name) + ": ")
+                write(item, output, name)
+            output.write("}")
+        elif isinstance(value, list):
+            output.write("[")
+            # Portfolio records contain entire ledgers. A rolling DCA window
+            # may also hold an unusually long schedule of purchases.
+            for start in range(0, len(value), 64):
+                if start:
+                    output.write(", ")
+                batch = value[start:start + 64]
+                if key == "portfolios" or (key == "windows" and
+                        any(len(row["dca_purchases"]) > 64 for row in batch)):
+                    for i, row in enumerate(batch):
+                        if i:
+                            output.write(", ")
+                        write(row, output)
+                else:
+                    output.write(encode(batch)[1:-1])
+            output.write("]")
+        else:
+            output.write(encode(value))
+
+    with tempfile.SpooledTemporaryFile(
+        max_size=4 * 1024 * 1024, mode="w+", encoding=getattr(sys.stdout, "encoding", None) or "utf-8",
+        errors=getattr(sys.stdout, "errors", None) or "strict", newline=None,
+    ) as encoded:
+        write(result, encoded)
+        encoded.write("\n")
+        encoded.seek(0)
+        while chunk := encoded.read(64 * 1024):
+            sys.stdout.write(chunk)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prices", type=Path, help="wide daily CSV with date and symbol columns")
@@ -755,7 +930,7 @@ def main():
     try:
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
         result = run(args.prices, spec)
-        print(json.dumps(result, ensure_ascii=False, default=date.isoformat, allow_nan=False))
+        write_json_result(result)
     except (OSError, csv.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
         parser.exit(2, f"backtest: {error}\n")
 
