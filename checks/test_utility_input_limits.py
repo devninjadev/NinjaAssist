@@ -73,6 +73,23 @@ class UtilityLimits(unittest.TestCase):
                     survey.write_summary(groups, dest)
                     self.assertEqual(dest.getvalue(), expected)
 
+    def test_model_calendar_has_one_canonical_ascii_schema(self):
+        self.assertEqual(model.month_key("2024-05", "month"), "2024-05")
+        for value in ("２０２４-05", "٢٠٢٤-05", "0000-01", "2024-13"):
+            with self.subTest(value=value), self.assertRaises(model.InputError):
+                model.month_key(value, "month")
+
+    def test_model_cli_escapes_control_characters_in_errors(self):
+        self.csv.write_text("month,v\n2024-01,1\n")
+        display_name = self.csv.with_name("경제" + chr(9) + "자료.csv")
+        self.csv.rename(display_name)
+        stream = io.StringIO()
+        with contextlib.redirect_stderr(stream):
+            self.assertEqual(model.main([str(display_name)]), 2)
+        self.assertIn(r"경제\t자료.csv", stream.getvalue())
+        self.assertNotIn(chr(9), stream.getvalue())
+        self.assertEqual(len(stream.getvalue().splitlines()), 1)
+
     def test_model_source_row_and_cell_boundaries(self):
         self.csv.write_text('month,v\n2024-01,1\n2024-02,2\n2024-03,3\n')
         for limit, value in [('MAX_MODEL_ROWS', 2), ('MAX_MODEL_CELLS', 5)]:

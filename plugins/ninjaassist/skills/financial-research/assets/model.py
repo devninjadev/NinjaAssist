@@ -8,6 +8,7 @@ import math
 import re
 import statistics
 import sys
+import unicodedata
 from pathlib import Path
 
 script_dir = Path(__file__).resolve().parent
@@ -34,7 +35,7 @@ class InputError(Exception):
     pass
 
 def month_key(value, where):
-    if not re.fullmatch(r"(?!0000)\d{4}-(0[1-9]|1[0-2])", value):
+    if not re.fullmatch(r"(?!0000)[0-9]{4}-(0[1-9]|1[0-2])", value):
         raise InputError(f"{where}: expected YYYY-MM, got {value!r}")
     return value
 
@@ -150,6 +151,13 @@ def run(path, cutoff):
         "models": models,
     }
 
+def terminal_text(value):
+    return "".join(
+        ascii(char)[1:-1] if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else char
+        for char in str(value)
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Compare one-feature OLS candidates with a fixed baseline. The bundled example.csv is synthetic. Requires Python 3.8+.",
@@ -174,7 +182,7 @@ def main(argv=None):
         print(pending, file=sys.stderr)
         return 3
     except (InputError, OSError, UnicodeError, csv.Error, statistics.StatisticsError, OverflowError, ValueError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {terminal_text(exc)}", file=sys.stderr)
         return 2
     sys.stdout.write(output.getvalue())
     return 0

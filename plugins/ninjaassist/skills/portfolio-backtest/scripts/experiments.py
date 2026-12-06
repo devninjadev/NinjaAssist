@@ -1,14 +1,22 @@
 """Compare policy variations and run seeded experiments on portfolio returns."""
+from dataclasses import dataclass
 from datetime import date, timedelta
 from itertools import product
 import math
 from random import Random
+from typing import Callable
 
 
 MAX_CASES = 100
 MAX_SIMULATION_STEPS = 5_000_000
 GRID_PARAMETERS = {"lookback", "lag", "threshold"}
 HOLDOUT_OBJECTIVES = {"annualized_twr", "sharpe", "sortino", "calmar", "max_drawdown"}
+
+
+@dataclass(frozen=True)
+class Calculation:
+    markets: tuple
+    evaluate: Callable[[], dict]
 
 
 def _compare_spec(spec, portfolios=None, benchmark_name=None):
@@ -41,7 +49,13 @@ def _candidate_sweep(spec, compare, variants, field):
             raise ValueError("sweep benchmark must be a price symbol")
         benchmark_name = "Benchmark"
         portfolios.append({"name": benchmark_name, "weights": {benchmark: 1}})
-    result = compare(_compare_spec(spec, portfolios, benchmark_name))
+
+    comparison = compare(_compare_spec(spec, portfolios, benchmark_name))
+    return Calculation(comparison.markets, lambda: _sweep_results(
+        spec, comparison.evaluate(), variants, field, benchmark, benchmark_name))
+
+
+def _sweep_results(spec, result, variants, field, benchmark, benchmark_name):
     rows = [
         {field: params, "stats": portfolio["stats"]}
         for params, portfolio in zip(variants, result["portfolios"])
@@ -103,7 +117,7 @@ def _quantiles(values):
     return quantiles
 
 
-def _monte_carlo(spec, compare, charge=None):
+def _monte_carlo(spec, compare, charge):
     if spec.get("contributions"):
         raise ValueError("monte_carlo replays return paths without external contributions")
     simulations = _integer(spec.get("simulations", 500), "simulations", 1, 5000)
@@ -112,14 +126,19 @@ def _monte_carlo(spec, compare, charge=None):
     portfolios = spec["portfolios"]
     if simulations * horizon * len(portfolios) > MAX_SIMULATION_STEPS:
         raise ValueError("reduce the number of portfolios, simulations, or horizon")
-    if charge is not None:
-        paths = simulations * len(portfolios)
-        charge(work=paths * horizon, records=2 * paths)
+    paths = simulations * len(portfolios)
+    charge(work=paths * horizon, records=2 * paths)
     sample = compare(_compare_spec(spec))
-    observations = sample["market"]["sessions"] - 1
+    observations = sample.markets[0].metadata["sessions"] - 1
     max_block = min(horizon, observations)
     block_size = _integer(spec.get("block_size", min(20, max_block)), "block_size", 1, max_block)
     initial = float(spec["initial"])
+    return Calculation(sample.markets, lambda: _simulate(
+        sample.evaluate(), simulations, horizon, seed, block_size, initial))
+
+
+def _simulate(sample, simulations, horizon, seed, block_size, initial):
+    observations = sample["market"]["sessions"] - 1
     series = []
     for portfolio in sample["portfolios"]:
         levels = [row["twr_index"] for row in portfolio["ledger"]]
@@ -184,6 +203,13 @@ def _holdout(spec, compare):
 
     settings = _compare_spec(spec)
     train = compare({**settings, "end": train_end.isoformat()})
+    test_start = train_end + timedelta(days=1)
+    test = compare({**settings, "start": test_start.isoformat()})
+    return Calculation(train.markets + test.markets, lambda: _holdout_results(
+        spec, objective, train_end, train.evaluate(), test.evaluate))
+
+
+def _holdout_results(spec, objective, train_end, train, evaluate_test):
     benchmark = spec.get("benchmark")
     ranked = [
         arm for arm in train["portfolios"]
@@ -192,8 +218,7 @@ def _holdout(spec, compare):
     if not ranked:
         raise ValueError(f"holdout has no candidate with a defined training {objective}")
     selected = max(ranked, key=lambda arm: arm["stats"][objective])["name"]
-    test_start = train_end + timedelta(days=1)
-    test = compare({**settings, "start": test_start.isoformat()})
+    test = evaluate_test()
     return {
         "mode": "holdout",
         "objective": objective,
@@ -222,7 +247,7 @@ EXPERIMENTS = {
 }
 
 
-def run_experiment(spec, compare, charge=None):
+def prepare_experiment(spec, compare, charge):
     if spec["mode"] == "monte_carlo":
         return _monte_carlo(spec, compare, charge)
     return EXPERIMENTS[spec["mode"]](spec, compare)

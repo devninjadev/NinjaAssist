@@ -68,6 +68,20 @@ class AnalysisIOTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regular file"):
                 self.rows()
 
+    def test_input_readers_use_descriptor_size(self):
+        for data, read in ((b"a\n1\n", self.rows),
+                           (b'{"a": 1}', lambda: limits.read_json(self.path))):
+            with self.subTest(read=read), patch.object(limits, "_ByteReader", wraps=limits._ByteReader) as reader:
+                self.path.write_bytes(data)
+                read()
+                self.assertEqual(reader.call_args.args[1], len(data))
+
+    def test_snapshot_reader_rejects_bytes_beyond_its_end(self):
+        snapshot_size = 3
+        with io.BufferedReader(limits._ByteReader(io.BytesIO(b"data"), snapshot_size)) as reader:
+            with self.assertRaisesRegex(ValueError, "input changed while reading"):
+                reader.read()
+
     def test_verified_descriptor_and_changed_file(self):
         self.path.write_text("a\n1\n")
         seen = []
