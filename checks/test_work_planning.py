@@ -1,3 +1,5 @@
+from datetime import date
+from itertools import groupby
 from pathlib import Path
 import sys
 import tempfile
@@ -72,7 +74,7 @@ class WorkPlanning(unittest.TestCase):
             with patch.object(backtest, "rebalance", side_effect=AssertionError("ran before approval")):
                 with self.assertRaises(backtest.WorkConfirmationRequired) as context:
                     backtest.run(self.prices, settings)
-            self.assertEqual(context.exception.notice["work_units"], 8 + 8 * backtest.FEE_SOLVER_STEPS)
+            self.assertEqual(context.exception.notice["work_units"], 16 + 8 * backtest.FEE_SOLVER_STEPS)
 
     def test_fee_bearing_signal_waits_for_approval_before_evaluation(self):
         settings = dict(self.compare, fee_bps=5,
@@ -95,10 +97,71 @@ class WorkPlanning(unittest.TestCase):
         settings = dict(self.compare, mode="dca", months=1, weights=self.weights, fee_bps=5)
         with patch.dict(backtest.WORK_WARNING, dca=100):
             backtest.run(self.prices, settings)
-            with patch.object(backtest, "rolling_dca", side_effect=AssertionError("ran before approval")):
+            with patch.object(backtest.RebalancePolicy, "sessions",
+                              side_effect=AssertionError("scheduled before approval")):
                 with self.assertRaises(backtest.WorkConfirmationRequired) as context:
                     backtest.run(self.prices, dict(settings, rebalance="monthly"))
-            self.assertEqual(context.exception.notice["work_units"], 7 * (5 + 2 * backtest.FEE_SOLVER_STEPS))
+            self.assertEqual(context.exception.notice["work_units"],
+                             8 + 7 * (5 + 2 * backtest.FEE_SOLVER_STEPS))
+
+    def test_periodic_calendar_is_counted_and_only_built_after_approval(self):
+        settings = dict(self.compare, fee_bps=5, start="2024-05-02",
+                        portfolios=[dict(name="monthly", weights=self.weights, rebalance="monthly")])
+        expected = backtest.run(self.prices, settings)
+        with patch.dict(backtest.WORK_WARNING, compare=100):
+            with patch.object(backtest.RebalancePolicy, "sessions",
+                              side_effect=AssertionError("scheduled before approval")):
+                with self.assertRaisesRegex(ValueError, "exceeds max_work_units"):
+                    backtest.run(self.prices, dict(settings, max_work_units=10))
+                with patch.object(backtest, "MAX_WORK_UNITS", 10):
+                    with self.assertRaisesRegex(ValueError, "absolute work limit"):
+                        backtest.run(self.prices, settings)
+                with self.assertRaises(backtest.WorkConfirmationRequired) as context:
+                    backtest.run(self.prices, settings)
+            notice = context.exception.notice
+            self.assertEqual(notice["work_units"], 4 + 4 + (4).bit_length()
+                             + 4 * backtest.FEE_SOLVER_STEPS)
+            build = backtest.RebalancePolicy.sessions
+            calls = []
+
+            def track(policy, dates, start):
+                calls.append(start)
+                return build(policy, dates, start)
+
+            with patch.object(backtest.RebalancePolicy, "sessions", track):
+                actual = backtest.run(self.prices, settings, approved_job=notice["job_id"])
+            self.assertEqual(calls, [4])
+            self.assertEqual(actual, expected)
+
+    def test_overlapping_calendar_preserves_offsets_and_last_group_exclusion(self):
+        dates = [date.fromisoformat(day) for day in (
+            "2023-12-27", "2023-12-29", "2024-01-01", "2024-01-04",
+            "2024-01-09", "2024-02-26", "2024-02-28", "2024-03-04",
+            "2024-06-21", "2024-07-01", "2025-01-02", "2025-01-08",
+        )]
+        original_periods = {
+            "weekly": lambda day: day.isocalendar()[:2],
+            "monthly": lambda day: (day.year, day.month),
+            "quarterly": lambda day: (day.year, (day.month - 1) // 3),
+            "semiannual": lambda day: (day.year, (day.month - 1) // 6),
+            "yearly": lambda day: day.year,
+        }
+        for frequency, group_key in original_periods.items():
+            groups = [list(indices) for _, indices in groupby(range(len(dates)),
+                                                               lambda i: group_key(dates[i]))]
+            for anchor in ("first", "last"):
+                for offset in range(3):
+                    policy = backtest.RebalancePolicy(frequency, offset, anchor=anchor)
+                    available = groups if anchor == "first" else groups[:-1]
+                    expected = {group[offset if anchor == "first" else -offset - 1]
+                                for group in available if len(group) > offset}
+                    for start in range(len(dates)):
+                        with self.subTest(frequency=frequency, anchor=anchor, offset=offset, start=start):
+                            self.assertEqual(policy.sessions(dates, start),
+                                             {i for i in expected if i >= start})
+                            for end in range(start, len(dates)):
+                                self.assertLessEqual(sum(start <= i <= end for i in expected),
+                                                     policy.event_bound(dates, start, end))
 
 
 if __name__ == "__main__":

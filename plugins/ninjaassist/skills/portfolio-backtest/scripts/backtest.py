@@ -2,7 +2,7 @@
 """Replay long-only portfolios on a daily closing-price panel."""
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from calendar import monthrange
 from collections import deque
 import csv
@@ -10,7 +10,7 @@ import hashlib
 import io
 from dataclasses import dataclass
 from datetime import date
-from itertools import chain, groupby
+from itertools import chain
 import json
 import math
 import os
@@ -31,11 +31,11 @@ CASH = "CASH"
 FEE_SOLVER_STEPS = 48
 RETURN_SOLVER_STEPS = 72
 PERIODS = {
-    "daily": lambda day: day,
-    "weekly": lambda day: day.isocalendar()[:2],
-    "monthly": lambda day: (day.year, day.month),
-    "quarterly": lambda day: (day.year, (day.month - 1) // 3),
-    "semiannual": lambda day: (day.year, (day.month - 1) // 6),
+    "daily": date.toordinal,
+    "weekly": lambda day: (day.toordinal() - 1) // 7,
+    "monthly": lambda day: day.year * 12 + day.month - 1,
+    "quarterly": lambda day: day.year * 4 + (day.month - 1) // 3,
+    "semiannual": lambda day: day.year * 2 + (day.month - 1) // 6,
     "yearly": lambda day: day.year,
 }
 
@@ -67,20 +67,55 @@ class RebalancePolicy:
     band: float | None = None
     anchor: str = "first"
 
-    def sessions(self, dates):
-        if self.frequency == "none":
+    def calendar_work(self, start, end):
+        if self.frequency in {"none", "daily"}:
+            return 0
+        return end - start + 1 + start.bit_length()
+
+    def event_bound(self, dates, start, end):
+        if start > end or self.frequency == "none":
+            return 0
+        if self.frequency == "daily":
+            return end - start + 1
+        period = PERIODS[self.frequency]
+        last = period(dates[end])
+        groups = last - period(dates[start]) + 1
+        if self.anchor == "last" and last == period(dates[-1]):
+            groups -= 1
+        return min(groups, end - start + 1)
+
+    def sessions(self, dates, start=0):
+        if start >= len(dates) or self.frequency == "none":
             return set()
         if self.frequency == "daily":
-            return set(range(len(dates)))
-        groups = [
-            [index for index, _ in group]
-            for _, group in groupby(enumerate(dates),
-                                    key=lambda item: PERIODS[self.frequency](item[1]))
-        ]
-        if self.anchor == "last":
-            return {group[-self.offset - 1] for group in groups[:-1]
-                    if len(group) > self.offset}
-        return {group[self.offset] for group in groups if len(group) > self.offset}
+            return range(start, len(dates))
+
+        period = PERIODS[self.frequency]
+        current = period(dates[start])
+        lower, upper = 0, start
+        while lower < upper:
+            middle = (lower + upper) // 2
+            if period(dates[middle]) < current:
+                lower = middle + 1
+            else:
+                upper = middle
+
+        # Preserve the first active period's original offsets without
+        # revisiting the skipped history.
+        group_start = lower
+        scheduled = set()
+        for index in range(start + 1, len(dates)):
+            following = period(dates[index])
+            if following == current:
+                continue
+            selected = (group_start + self.offset if self.anchor == "first"
+                        else index - 1 - self.offset)
+            if max(start, group_start) <= selected < index:
+                scheduled.add(selected)
+            group_start, current = index, following
+        if self.anchor == "first" and start <= group_start + self.offset < len(dates):
+            scheduled.add(group_start + self.offset)
+        return scheduled
 
     def outside_band(self, holdings, target, equity):
         if self.band is None or not equity:
@@ -398,7 +433,7 @@ def replay(market, portfolio, initial, rate, contributions):
     switches, rebalances = 0, 0
     previous = initial
     policy = portfolio.rebalance
-    scheduled = policy.sessions(market.dates)
+    scheduled = policy.sessions(market.dates, market.start)
     observations = signal_observations(market, portfolio.signal) if portfolio.signal else None
     for index in range(market.start, market.end + 1):
         day = market.dates[index]
@@ -556,7 +591,7 @@ def rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter=No
     months = integer(spec["months"], "months")
     policy = schedule(spec)
     dates = market.dates
-    scheduled = policy.sessions(dates)
+    scheduled = policy.sessions(dates, market.start)
     price_ratios = {
         symbol: [1.0] + [prices[index] / prices[index - 1]
                          for index in range(1, len(prices))]
@@ -806,17 +841,15 @@ MAX_WORK_UNITS = 60_000_000
 @dataclass
 class JobBudget:
     configured_work_limit: int | None = None
-    work: int = 0
     records: int = 0
     positions: int = 0
     projected_units: int = 0
 
-    def charge(self, *, work=0, overhead=0, records=0, positions=0):
-        self.work += work + overhead
+    def charge(self, *, work=0, records=0, positions=0):
         self.projected_units += work
         self.records += records
         self.positions += positions
-        if self.work > MAX_WORK_UNITS:
+        if self.projected_units > MAX_WORK_UNITS:
             raise ValueError("job exceeds the absolute work limit; reduce dates or strategy variants")
         if self.records > MAX_RETAINED_RECORDS or self.positions > MAX_LEDGER_POSITIONS:
             raise ValueError("job exceeds the detailed-result limit; reduce dates, windows, or portfolios")
@@ -845,15 +878,14 @@ def signal_work(market, signal):
 
 def fee_solver_work(market, portfolio, symbols, contributions):
     policy = portfolio.rebalance
+    days = market.end - market.start + 1
     if portfolio.signal or policy.band is not None or policy.frequency == "daily":
-        events = market.end - market.start + 1
+        events = days
     else:
-        trades = {i for i in policy.sessions(market.dates) if i >= market.start}
-        trades.add(market.start)
-        trades.update(bisect_left(market.dates, day) for day in contributions)
-        events = len(trades)
+        calendar_events = policy.event_bound(market.dates, market.start + 1, market.end)
+        extra_contributions = len(contributions) - (market.dates[market.start] in contributions)
+        events = min(days, 1 + calendar_events + extra_contributions)
     return FEE_SOLVER_STEPS * events * max(1, len(symbols - {CASH}))
-
 
 def confirm_work(spec, markets, units, approved_job):
     threshold = WORK_WARNING.get(spec["mode"], WORK_WARNING["compare"])
@@ -904,14 +936,14 @@ def prepare_calculation(path, spec, budget):
         market = read_market(path, symbols, spec, 0)
         months = integer(spec["months"], "months")
         policy = schedule(spec)
-        scheduled = sorted(policy.sessions(market.dates)) if rate and policy.band is None else []
+        budget.charge(work=policy.calendar_work(market.start, market.end))
         solver_per_session = 2 * FEE_SOLVER_STEPS * max(1, len(target.keys() - {CASH}))
         for start, end in dca_window_bounds(market, months):
             span = end - start + 1
             units = 2 * span * len(target) + months
             if rate:
                 events = (span - 1 if policy.band is not None else
-                          bisect_right(scheduled, end) - bisect_right(scheduled, start))
+                          policy.event_bound(market.dates, start + 1, end))
                 units += events * solver_per_session
             budget.charge(work=units, records=1 + min(months, span))
         return Calculation((market,), lambda: rolling_dca(
@@ -963,8 +995,8 @@ def prepare_calculation(path, spec, budget):
     diagnostics_rows = (4 * sessions + sum(max(0, sessions - size) for size in windows)
                         if windows or spec.get("diagnostics") else 0)
     signal_units = sum(signal_work(market, p.signal) for p in portfolios if p.signal)
-    budget.charge(work=units + signal_units + diagnostics_rows * len(portfolios),
-                  overhead=len(market.dates) * len(portfolios),
+    calendar_units = sum(p.rebalance.calendar_work(market.start, market.end) for p in portfolios)
+    budget.charge(work=units + signal_units + calendar_units + diagnostics_rows * len(portfolios),
                   records=len(portfolios) * (2 * sessions + diagnostics_rows), positions=2 * units)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])

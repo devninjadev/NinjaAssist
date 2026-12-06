@@ -37,45 +37,14 @@
 
 ### 재현 절차
 
-원본을 `survey.xlsx`로 내려받는다. 아래 코드는 읽어 본 2026년 10월판 전용이다. 조회할 회차가 바뀌면 셀 범위와 표 제목부터 확인한다. 원본 읽기에 쓰는 `openpyxl`은 이 재현 예시에만 필요하다. [설문 계산기](../plugins/ninjaassist/skills/macro-analysis/scripts/survey_summary.py)는 표준 라이브러리만 쓴다.
+위 발행처의 2026년 10월 파일임을 확인한 뒤 사용한다. 검증된 원본의 첫 시트에서 `A1`의 제목이 `WSJ Economic Survey October 2026`인지 확인하고, `A1:I76`의 값만 추출한다. 다른 회차나 출처를 확인할 수 없는 파일을 이 검증에 대신 사용하지 않는다. 재현 명령은 XLSX를 직접 열거나 압축을 해제하지 않는다. 워크시트 범위를 지정하더라도 XLSX 읽기 도구가 공유 문자열 등 통합문서 수준의 데이터를 먼저 읽을 수 있다.
 
-```python
-import csv
-import json
-import math
-import subprocess
-import sys
-from pathlib import Path
+1. 추출한 값으로 UTF-8 `responses.csv`를 만든다. 첫 행은 `survey,vintage,geography,question,target,unit,respondent,value`다. 앞 세 필드는 `WSJ`, `2026-10`, `US`로 채우고, `question`은 `C1`, `unit`은 `%`로 둔다.
+2. `C:I`에서 열마다 `2행`의 날짜를 `YYYY-MM-DD`로 기록하고, `3:73행`의 응답을 각각 한 줄씩 옮긴다. `respondent`는 같은 행의 `A열`, `value`는 해당 열의 원시 수치다. 퍼센트 단위에 맞게 수치를 옮기고 빈칸과 `-`는 빈 값으로 기록한다. 공표 평균은 응답 행으로 넣지 않는다.
+3. NinjaAssist 루트에서 아래 명령을 실행한다. 결과의 일곱 그룹 각각에서 `n + missing = 71`을 확인한다. `target`으로 `C2:I2`의 날짜와 결과를 대응시키고 그룹의 `mean`을 같은 열 `76행`의 반올림 전 평균과 비교한다. 단위를 맞춘 뒤 허용 오차는 10⁻¹²%p다.
 
-from openpyxl import load_workbook
-
-# NinjaAssist 디렉터리에서 실행
-book = load_workbook("survey.xlsx", data_only=True, read_only=True)
-rows = list(book.worksheets[0].values)
-assert rows[0][0] == "WSJ Economic Survey October 2026"
-expected = {}
-with open("responses.csv", "w", encoding="utf-8", newline="") as stream:
-    output = csv.writer(stream)
-    output.writerow("survey vintage geography question target unit respondent value".split())
-    for col in range(2, 9):
-        target = rows[1][col]
-        expected[target] = rows[75][col]
-        for row in rows[2:73]:
-            value = row[col]
-            if value in (None, "", "-"):
-                value = ""
-            else:
-                assert isinstance(value, (int, float))
-            output.writerow(["WSJ", "2026-10", "US", rows[0][2], target, "%", row[0], value])
-book.close()
-script = Path("plugins/ninjaassist/skills/macro-analysis/scripts/survey_summary.py")
-result = subprocess.check_output([sys.executable, script, "responses.csv"], text=True)
-summary = json.loads(result)
-assert len(summary) == len(expected)
-for group in summary:
-    assert group["n"] + group["missing"] == 71
-    assert math.isclose(group["mean"], expected[group["target"]], rel_tol=0, abs_tol=1e-12)
-print(result)
+```sh
+python3 plugins/ninjaassist/skills/macro-analysis/scripts/survey_summary.py responses.csv
 ```
 
 빈칸·0·음수·단일 응답·전원 무응답과 회차·조사 구분을 별도 입력으로 확인했다. 중복 응답, NaN, 무한대, 숫자에 단위가 붙은 값, 열 누락·초과, 응답 행이 없는 파일, 빈 응답자 ID에서는 결과를 부분 출력하지 않고 종료 코드 2를 반환했다.
