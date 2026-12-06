@@ -20,7 +20,7 @@
 
 ### 설문 계산기
 
-[설문 계산기](../scripts/survey_summary.py)는 Python 3.8 이상의 표준 라이브러리로 동작한다. 원본에서 문항별 응답자 행을 UTF-8 CSV로 옮긴다. `survey`는 조사기관·설문명, `vintage`는 회차, `geography`는 대상, `question`은 연율화 등 정의를 포함한 문항, `target`은 예측 대상 기간, `unit`은 공통 단위다. `respondent`에는 해당 회차 제출을 구별할 식별자를 쓴다. 한 문항의 전 응답자 행을 포함하고 무응답 값만 비워 둔다. ‘-’ 같은 결측 표시는 원표를 보고 빈칸으로 정규화한다. 출처와 셀 범위는 조사 작업표에 보존한다.
+[설문 계산기](../scripts/survey_summary.py)는 Python 3.8 이상의 표준 라이브러리로 동작하며 UTF-8 CSV만 읽는다. 공식 원본을 확인한 후 해당 문항의 확인된 셀 범위에서 응답자 행만 옮긴다. `survey`는 조사기관·설문명, `vintage`는 회차, `geography`는 대상, `question`은 연율화 등 정의를 포함한 문항, `target`은 예측 대상 기간, `unit`은 공통 단위다. `respondent`에는 해당 회차 제출을 구별할 식별자를 쓴다. 한 문항의 전 응답자 행을 포함하고 무응답 값만 비워 둔다. ‘-’ 같은 결측 표시는 원표를 보고 빈칸으로 정규화한다. 출처와 셀 범위는 조사 작업표에 보존한다.
 
 ```csv
 survey,vintage,geography,question,target,unit,respondent,value
@@ -28,7 +28,7 @@ Example,2026-10,A,Real GDP q/q annualized,2027Q1,%,team1,2.0
 Example,2026-10,A,Real GDP q/q annualized,2027Q1,%,team2,
 ```
 
-스킬 디렉터리에서 `python3 scripts/survey_summary.py responses.csv`를 실행한다. 각 그룹의 유효 응답·입력된 무응답과 통계를 JSON으로 출력한다. 빈칸과 실제 0을 구분한다. 응답자 중복·유한하지 않은 수·잘못된 열은 오류로 돌려준다. 단일 응답은 평균과 중앙값만, 전원 무응답은 집계 건수만 해석한다. 공표 평균과 다르면 원표의 가중치·반올림·응답 범위부터 확인한다.
+스킬 디렉터리에서 `python3 scripts/survey_summary.py responses.csv`를 실행한다. 각 그룹의 유효 응답·입력된 무응답과 통계를 JSON으로 출력한다. 라벨의 제어문자는 출력에서 이스케이프되며 JSON을 읽으면 원래 값으로 복원된다. 빈칸과 실제 0을 구분한다. 응답자 중복·유한하지 않은 수·잘못된 열은 오류로 돌려준다. 단일 응답은 평균과 중앙값만, 전원 무응답은 집계 건수만 해석한다. 공표 평균과 다르면 원표의 가중치·반올림·응답 범위부터 확인한다.
 
 ## 조건부 시나리오
 

@@ -74,6 +74,29 @@ class UtilityLimits(unittest.TestCase):
                     survey.write_summary(groups, dest)
                     self.assertEqual(dest.getvalue(), expected)
 
+    def test_survey_output_escapes_nonprinting_label_characters(self):
+        marks = "\x7f\u0085\u200e\u2028"
+        question = f"경제{marks}전망"
+        self.write_groups([(question, '1', '1')])
+        groups = self.groups()
+        dest = io.StringIO()
+        survey.write_summary(groups, dest)
+        serialized = dest.getvalue()
+        self.assertIn(r"경제\u007f\u0085\u200e\u2028전망", serialized)
+        self.assertTrue(all(char not in serialized for char in marks))
+        self.assertEqual(json.loads(serialized)[0]['question'], question)
+        script = SKILLS / 'macro-analysis/scripts/survey_summary.py'
+        result = subprocess.run([sys.executable, '-B', script, self.csv],
+                                capture_output=True, encoding='utf-8', check=True)
+        self.assertEqual(result.stdout, serialized)
+
+        escaped_size = len(serialized.encode('utf-8'))
+        dest = io.StringIO()
+        with patch.object(survey, 'MAX_SUMMARY_BYTES', escaped_size - 1):
+            with self.assertRaisesRegex(ValueError, 'output'):
+                survey.write_summary(groups, dest)
+        self.assertEqual(dest.getvalue(), '')
+
     def test_model_calendar_has_one_canonical_ascii_schema(self):
         self.assertEqual(model.month_key("2024-05", "month"), "2024-05")
         for value in ("２０２４-05", "٢٠٢٤-05", "0000-01", "2024-13"):

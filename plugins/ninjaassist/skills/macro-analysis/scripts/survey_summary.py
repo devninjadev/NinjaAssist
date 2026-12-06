@@ -7,6 +7,7 @@ import statistics
 import sys
 import tempfile
 import shutil
+import unicodedata
 from pathlib import Path
 
 script_dir = Path(__file__).resolve().parent
@@ -75,6 +76,17 @@ def summarize(responses):
     return result
 
 
+def escape_json_controls(chunk):
+    if chunk.isascii() and "\x7f" not in chunk:
+        return chunk
+    return "".join(
+        json.dumps(char)[1:-1]
+        if ord(char) >= 0x7f and unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"}
+        else char
+        for char in chunk
+    )
+
+
 def write_summary(groups, output):
     encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False, indent=2)
     with tempfile.SpooledTemporaryFile(max_size=256 * 1024, mode="w+",
@@ -85,7 +97,7 @@ def write_summary(groups, output):
             writer.write(",\n  " if index else "\n  ")
             row = {**dict(zip(GROUP_COLUMNS, group)), **summarize(groups[group])}
             for chunk in encoder.iterencode(row):
-                writer.write(chunk.replace("\n", "\n  "))
+                writer.write(escape_json_controls(chunk).replace("\n", "\n  "))
         writer.write("\n]\n")
         spool.seek(0)
         shutil.copyfileobj(spool, output, length=64 * 1024)
