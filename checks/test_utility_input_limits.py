@@ -1,0 +1,101 @@
+import contextlib
+import csv
+import importlib.util
+import io
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+SKILLS = Path(__file__).resolve().parents[1] / 'plugins/ninjaassist/skills'
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    loaded = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(loaded)
+    return loaded
+
+
+model = module('starter_model', SKILLS / 'financial-research/assets/model.py')
+survey = module('survey_summary', SKILLS / 'macro-analysis/scripts/survey_summary.py')
+
+
+class UtilityLimits(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.csv = self.folder / 'responses.csv'
+
+    def write_groups(self, rows):
+        with self.csv.open('w', encoding='utf-8', newline='') as stream:
+            output = csv.writer(stream)
+            output.writerow(survey.COLUMNS)
+            for question, respondent, value in rows:
+                output.writerow(['기대', '2024', 'KR', question, '2025', '%', respondent, value])
+
+    def groups(self):
+        with survey.analysis_io.csv_rows(self.csv, strict=True) as reader:
+            return survey.read_groups(reader)
+
+    def test_survey_group_boundary(self):
+        self.write_groups([('A', '1', '1'), ('A', '2', '2')])
+        with patch.object(survey, 'MAX_GROUPS', 1), patch.object(survey, 'MAX_RESPONDENTS_PER_GROUP', 2):
+            self.assertEqual([len(g) for g in self.groups().values()], [2])
+            self.write_groups([('A', '1', '1'), ('A', '2', ''), ('A', '3', '3')])
+            with self.assertRaisesRegex(ValueError, 'Respondent limit'):
+                self.groups()
+            self.write_groups([('A', '1', '1'), ('B', '1', '2')])
+            with self.assertRaisesRegex(ValueError, 'group limit'):
+                self.groups()
+
+    def test_survey_output_boundary_is_atomic(self):
+        self.write_groups([('B', '1', '3'), ('A', '1', '1'), ('A', '2', '')])
+        groups = self.groups()
+        expected = json.dumps([
+            {**dict(zip(survey.GROUP_COLUMNS, g)), **survey.summarize(groups[g])}
+            for g in sorted(groups)], ensure_ascii=False, indent=2) + '\n'
+        size = len(expected.encode('utf-8'))
+        for limit in (size - 1, size):
+            dest = io.StringIO()
+            with patch.object(survey, 'MAX_SUMMARY_BYTES', limit):
+                if limit < size:
+                    with self.assertRaises(ValueError):
+                        survey.write_summary(groups, dest)
+                    self.assertEqual(dest.getvalue(), '')
+                else:
+                    survey.write_summary(groups, dest)
+                    self.assertEqual(dest.getvalue(), expected)
+
+    def test_model_source_row_and_cell_boundaries(self):
+        self.csv.write_text('month,v\n2024-01,1\n2024-02,2\n2024-03,3\n')
+        for limit, value in [('MAX_MODEL_ROWS', 2), ('MAX_MODEL_CELLS', 5)]:
+            with patch.object(model, limit, value):
+                with self.assertRaisesRegex(model.InputError, 'Model data limit'):
+                    model.load_rows(self.csv, ['month', 'v'])
+        with patch.object(model, 'MAX_MODEL_ROWS', 3), patch.object(model, 'MAX_MODEL_CELLS', 6):
+            self.assertEqual(len(model.load_rows(self.csv, ['month', 'v'])), 3)
+
+    def test_model_output_over_budget_is_atomic(self):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(model, 'MAX_MODEL_OUTPUT_BYTES', 2), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(model.main([str(model.DEFAULT_CSV)]), 2)
+        self.assertEqual(out.getvalue(), '')
+
+    def test_copy_documented_model_files(self):
+        for src in (SKILLS / 'financial-research/assets/model.py', model.DEFAULT_CSV,
+                    SKILLS / 'ninjaassist/scripts/analysis_io.py', SKILLS / 'ninjaassist/scripts/analysis_consent.py'):
+            shutil.copy2(src, self.folder / src.name)
+        result = subprocess.run([sys.executable, str(self.folder / 'model.py')], cwd=self.folder,
+                                capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout)['counts']['source_rows'], 48)
+
+
+if __name__ == '__main__':
+    unittest.main()

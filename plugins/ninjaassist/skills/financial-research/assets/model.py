@@ -3,11 +3,25 @@
 import argparse
 import csv
 import json
+import io
 import math
 import re
 import statistics
 import sys
 from pathlib import Path
+
+script_dir = Path(__file__).resolve().parent
+shared_dir = script_dir.parent.parent / "ninjaassist" / "scripts"
+if (shared_dir / "analysis_io.py").is_file():
+    sys.path.insert(0, str(shared_dir))
+else:
+    sys.path.insert(0, str(script_dir))
+import analysis_io
+from analysis_consent import InputConfirmationRequired, input_consent
+
+MAX_MODEL_ROWS = 24_000
+MAX_MODEL_CELLS = 250_000
+MAX_MODEL_OUTPUT_BYTES = 1024 * 1024
 
 # Edit these settings to adapt the starter model to another CSV.
 TARGET_COLUMN = "next_change"
@@ -26,8 +40,7 @@ def month_key(value, where):
 
 def load_rows(path, columns):
     rows, seen, previous = [], set(), None
-    with path.open(encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream)
+    with analysis_io.csv_rows(path) as reader:
         header = reader.fieldnames or []
         if len(header) != len(set(header)):
             raise InputError(f"{path}: duplicate CSV column names")
@@ -35,6 +48,8 @@ def load_rows(path, columns):
         if missing:
             raise InputError(f"{path}: missing required columns: {', '.join(missing)}")
         for line, raw in enumerate(reader, 2):
+            if len(rows) >= MAX_MODEL_ROWS or (len(rows) + 1) * len(columns) > MAX_MODEL_CELLS:
+                raise InputError("Model data limit reached; select fewer months or feature columns")
             if None in raw:
                 raise InputError(f"{path}: line {line}: too many cells")
             month = month_key((raw["month"] or "").strip(), f"{path}: line {line}, month")
@@ -145,14 +160,23 @@ def main(argv=None):
     )
     parser.add_argument("csv_file", nargs="?", default=str(DEFAULT_CSV), help="input CSV")
     parser.add_argument("holdout_start", nargs="?", default=HOLDOUT_START, help="first evaluation month, YYYY-MM")
+    parser.add_argument("--approve-input", metavar="JOB_ID", help="confirm this large input after review")
     args = parser.parse_args(argv)
     try:
-        result = run(Path(args.csv_file), args.holdout_start)
-        output = json.dumps(result, indent=2, allow_nan=False)
+        with input_consent("model", [(args.csv_file, "csv")],
+                           [args.holdout_start, TARGET_COLUMN, FEATURE_COLUMNS, BASELINE_PREDICTION], args.approve_input):
+            result = run(Path(args.csv_file), args.holdout_start)
+            output = io.StringIO()
+            writer = analysis_io.BoundedTextWriter(output, limit=MAX_MODEL_OUTPUT_BYTES)
+            json.dump(result, writer, indent=2, allow_nan=False)
+            writer.write("\n")
+    except InputConfirmationRequired as pending:
+        print(pending, file=sys.stderr)
+        return 3
     except (InputError, OSError, UnicodeError, csv.Error, statistics.StatisticsError, OverflowError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    print(output)
+    sys.stdout.write(output.getvalue())
     return 0
 
 if __name__ == "__main__":
