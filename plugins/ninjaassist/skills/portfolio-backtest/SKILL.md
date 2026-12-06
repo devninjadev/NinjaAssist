@@ -5,6 +5,8 @@ description: 고정 비중 포트폴리오와 벤치마크, 일시투자와 분�
 
 # 포트폴리오 백테스트
 
+번들 계산기로 파일을 읽을 때는 [큰 파일을 읽기 전 확인](../ninjaassist/references/analysis.md#큰-파일을-읽기-전-확인)을 적용한다.
+
 보고서를 새로 쓰거나 실질적으로 보강할 때는 먼저 [보고서 작성 기준](../ninjaassist/references/analysis.md#보고서-작성-기준)을 읽는다.
 
 같은 가격과 체결 규칙으로 비교할 전략을 먼저 정한다. 입력 JSON과 거래일별 종가 CSV를 만들고 [백테스트 스크립트](scripts/backtest.py)를 실행한다. [입력과 체결 기준](references/engine.md)에서 모드별 필드와 예시를 확인한다.

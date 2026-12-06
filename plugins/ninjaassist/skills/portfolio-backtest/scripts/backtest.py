@@ -8,6 +8,7 @@ from calendar import monthrange
 from collections import deque
 import csv
 import hashlib
+import io
 from dataclasses import dataclass
 from datetime import date
 from itertools import chain, groupby
@@ -18,6 +19,10 @@ from pathlib import Path
 from statistics import fmean, stdev
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ninjaassist" / "scripts"))
+from analysis_io import MAX_OUTPUT_BYTES, csv_rows, read_json
+from analysis_consent import InputConfirmationRequired, input_consent
 
 from experiments import EXPERIMENTS, run_experiment
 from performance import diagnostics, drawdown_from_peak, portfolio_metrics
@@ -200,8 +205,7 @@ def parse_signal(signal, risk_on, risk_off):
 
 def read_market(path, symbols, spec, warmup):
     symbols = sorted(set(symbols) - {CASH})
-    with path.open(newline="", encoding="utf-8-sig") as handle:
-        reader = csv.DictReader(handle)
+    with csv_rows(path) as reader:
         fields = reader.fieldnames or []
         if "date" not in fields or len(set(fields)) != len(fields):
             raise ValueError("CSV requires a date column and unique headers")
@@ -210,6 +214,8 @@ def read_market(path, symbols, spec, warmup):
             raise ValueError(f"CSV lacks symbols: {', '.join(sorted(missing))}")
         panel = {}
         for row in reader:
+            if (len(panel) + 1) * max(1, len(symbols)) > MAX_PANEL_CELLS:
+                raise ValueError("price panel exceeds the cell limit; reduce dates or symbols")
             if None in row:
                 raise ValueError(f"CSV line {reader.line_num} has extra columns")
             day = iso_day(row["date"])
@@ -667,7 +673,7 @@ def tactical_funding(market, target, trigger, contributions, reserve, rate, max_
     return dict(stats=stats, ledger=ledger, purchases=purchases)
 
 
-def run_tactical_dca(path, spec, initial, rate):
+def run_tactical_dca(path, spec, initial, rate, budget):
     target = weights(spec["weights"])
     reserve = spec.get("reserve", CASH)
     if not isinstance(reserve, str) or not reserve:
@@ -683,6 +689,8 @@ def run_tactical_dca(path, spec, initial, rate):
     monthly = number(spec.get("monthly_contribution", 0), "monthly_contribution")
     warmup = rule.lookback + rule.lag - 1
     market = read_market(path, set(target) | {reserve, rule.symbol}, spec, warmup)
+    sessions = market.end - market.start + 1
+    budget.charge(work=2 * sessions * len(target), records=4 * sessions)
     dates = market.dates[market.start:market.end + 1]
     active = set(dates)
     contributions = {}
@@ -728,10 +736,6 @@ def attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_
         {"symbol": risk_free_symbol} if risk_free_symbol else {"annual_rate": risk_free_rate}
     )
     windows = spec.get("rolling_windows", [])
-    if not isinstance(windows, list) or len(windows) > 10 or any(
-        type(size) is not int or size < 1 for size in windows
-    ):
-        raise ValueError("rolling_windows must contain up to 10 positive session counts")
     show_diagnostics = spec.get("diagnostics", False)
     if type(show_diagnostics) is not bool:
         raise ValueError("diagnostics must be true or false")
@@ -792,6 +796,28 @@ def check_work_budget(work_units, limit):
         raise ValueError(f"projected work ({work_units} units) exceeds max_work_units ({limit})")
 
 
+MAX_PANEL_CELLS = 1_000_000
+MAX_RETAINED_RECORDS = 300_000
+MAX_LEDGER_POSITIONS = 1_000_000
+MAX_WORK_UNITS = 60_000_000
+
+
+@dataclass
+class JobBudget:
+    work: int = 0
+    records: int = 0
+    positions: int = 0
+
+    def charge(self, *, work=0, records=0, positions=0):
+        self.work += work
+        self.records += records
+        self.positions += positions
+        if self.work > MAX_WORK_UNITS:
+            raise ValueError("job exceeds the absolute work limit; reduce dates or strategy variants")
+        if self.records > MAX_RETAINED_RECORDS or self.positions > MAX_LEDGER_POSITIONS:
+            raise ValueError("job exceeds the detailed-result limit; reduce dates, windows, or portfolios")
+
+
 WORK_WARNING = {"compare": 250_000, "dca": 15_000_000}
 
 
@@ -819,20 +845,21 @@ def confirm_work(spec, market, units, hard_limit, approved_job):
 
 
 def run(path, spec, *, approved_job=None):
-    return _run(path, spec, approved_job, warn=True)
+    return _run(path, spec, approved_job, JobBudget(), warn=True)
 
 
-def _run(path, spec, approved_job, warn):
+def _run(path, spec, approved_job, budget, warn):
     mode = spec["mode"]
     limit = work_limit(spec, mode)
     if mode in EXPERIMENTS:
-        return run_experiment(spec, lambda comparison: _run(path, comparison, None, warn=False))
+        return run_experiment(spec, lambda comparison: _run(path, comparison, None, budget, warn=False),
+                              charge=budget.charge)
     initial = number(spec.get("initial", 0) if mode == "tactical_dca" else spec["initial"], "initial")
     rate = number(spec.get("fee_bps", 0), "fee_bps") / 10000
     if rate >= 1:
         raise ValueError("fee_bps must be below 10000")
     if mode == "tactical_dca":
-        return run_tactical_dca(path, spec, initial, rate)
+        return run_tactical_dca(path, spec, initial, rate, budget)
     if not initial:
         raise ValueError("initial must be positive")
     if mode == "dca":
@@ -848,10 +875,13 @@ def _run(path, spec, approved_job, warn):
             drawdown_filter = parse_drawdown_filter(spec["drawdown_filter"])
             symbols.add(drawdown_filter.symbol)
         market = read_market(path, symbols, spec, 0)
+        months = integer(spec["months"], "months")
+        projected = 0
+        for start, end in dca_window_bounds(market, months):
+            units = 2 * (end - start + 1) * len(target) + months
+            budget.charge(work=units, records=1 + min(months, end - start + 1))
+            projected += units
         if warn or limit is not None:
-            months = integer(spec["months"], "months")
-            projected = sum(2 * (end - start + 1) * len(target) + months
-                            for start, end in dca_window_bounds(market, months))
             confirm_work(spec, market, projected, limit, approved_job)
         return rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter)
     if mode != "compare":
@@ -887,10 +917,24 @@ def _run(path, spec, approved_job, warn):
             raise ValueError("specify either risk_free_rate or risk_free_symbol")
         symbols.add(risk_free_symbol)
     market = read_market(path, symbols, spec, warmup)
+    sessions = market.end - market.start + 1
+    width = sum(len(p.signal.risk_on.keys() | p.signal.risk_off.keys()) if p.signal
+                else len(p.target) for p in portfolios)
+    units = sessions * width
+    windows = spec.get("rolling_windows", [])
+    if not isinstance(windows, list) or len(windows) > 10 or any(
+        type(size) is not int or size < 1 for size in windows
+    ):
+        raise ValueError("rolling_windows must contain up to 10 positive session counts")
+    # Trades, ledgers, drawdowns and the three period summaries have at most
+    # one row per session each. Each rolling window omits its warmup rows.
+    rows = 2 * sessions
+    if windows or spec.get("diagnostics"):
+        rows += 4 * sessions + sum(max(0, sessions - size) for size in windows)
+    budget.charge(work=units + len(market.dates) * len(portfolios),
+                  records=len(portfolios) * rows, positions=2 * units)
     if warn or limit is not None:
-        width = sum(len(p.signal.risk_on.keys() | p.signal.risk_off.keys()) if p.signal
-                    else len(p.target) for p in portfolios)
-        confirm_work(spec, market, (market.end - market.start + 1) * width, limit, approved_job)
+        confirm_work(spec, market, units, limit, approved_job)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])
     for raw_day, amount in spec.get("contributions", {}).items():
@@ -910,47 +954,99 @@ def _run(path, spec, approved_job, warn):
     return dict(mode="compare", market=market.metadata, benchmark=benchmark, portfolios=results)
 
 
+class CappedOutput(io.RawIOBase):
+    def __init__(self, spool):
+        self.spool = spool
+        self.size = 0
+
+    def writable(self):
+        return True
+
+    def write(self, data):
+        if self.size + len(data) > MAX_OUTPUT_BYTES:
+            raise ValueError("JSON output exceeds the byte limit; request fewer dates or diagnostics")
+        count = self.spool.write(data)
+        self.size += count
+        return count
+
+
+def _small_json_record(row):
+    # The C encoder can format batches of ordinary rows. Bound the byte
+    # estimate before calling it, including nested positions or purchases.
+    remaining = 16_384
+
+    def fits(value):
+        nonlocal remaining
+        remaining -= 32
+        if remaining < 0:
+            return False
+        if isinstance(value, str):
+            remaining -= 6 * len(value)
+        elif isinstance(value, dict):
+            if len(value) * 32 > remaining:
+                return False
+            for key, item in value.items():
+                remaining -= 6 * len(key)
+                if not fits(item):
+                    return False
+        elif isinstance(value, (list, tuple)):
+            if len(value) * 32 > remaining:
+                return False
+            for item in value:
+                if not fits(item):
+                    return False
+        elif isinstance(value, int):
+            remaining -= value.bit_length()
+        return remaining >= 0
+
+    return fits(row)
+
+
+def _json_chunks(value, encoder):
+    if isinstance(value, dict):
+        yield "{"
+        for i, (name, item) in enumerate(value.items()):
+            if i:
+                yield ", "
+            yield encoder.encode(name) + ": "
+            yield from _json_chunks(item, encoder)
+        yield "}"
+    elif isinstance(value, list):
+        yield "["
+        for start in range(0, len(value), 64):
+            if start:
+                yield ", "
+            batch = value[start:start + 64]
+            if all(_small_json_record(item) for item in batch):
+                yield encoder.encode(batch)[1:-1]
+            else:
+                for i, item in enumerate(batch):
+                    if i:
+                        yield ", "
+                    yield from _json_chunks(item, encoder)
+        yield "]"
+    else:
+        yield encoder.encode(value)
+
+
 def write_json_result(result):
-    encode = json.JSONEncoder(ensure_ascii=False, default=date.isoformat, allow_nan=False).encode
-
-    def write(value, output, key=None):
-        if isinstance(value, dict):
-            output.write("{")
-            for i, (name, item) in enumerate(value.items()):
-                if i:
-                    output.write(", ")
-                output.write(encode(name) + ": ")
-                write(item, output, name)
-            output.write("}")
-        elif isinstance(value, list):
-            output.write("[")
-            # Portfolio records contain entire ledgers. A rolling DCA window
-            # may also hold an unusually long schedule of purchases.
-            for start in range(0, len(value), 64):
-                if start:
-                    output.write(", ")
-                batch = value[start:start + 64]
-                if key == "portfolios" or (key == "windows" and
-                        any(len(row["dca_purchases"]) > 64 for row in batch)):
-                    for i, row in enumerate(batch):
-                        if i:
-                            output.write(", ")
-                        write(row, output)
-                else:
-                    output.write(encode(batch)[1:-1])
-            output.write("]")
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    errors = getattr(sys.stdout, "errors", None) or "strict"
+    with tempfile.SpooledTemporaryFile(max_size=4 * 1024 * 1024, mode="w+b") as spool:
+        sink = CappedOutput(spool)
+        with io.TextIOWrapper(sink, encoding=encoding, errors=errors) as text:
+            encoder = json.JSONEncoder(ensure_ascii=False, default=date.isoformat, allow_nan=False)
+            text.writelines(_json_chunks(result, encoder))
+            text.write("\n")
+        spool.seek(0)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.flush()
+            while chunk := spool.read(64 * 1024):
+                sys.stdout.buffer.write(chunk)
         else:
-            output.write(encode(value))
-
-    with tempfile.SpooledTemporaryFile(
-        max_size=4 * 1024 * 1024, mode="w+", encoding=getattr(sys.stdout, "encoding", None) or "utf-8",
-        errors=getattr(sys.stdout, "errors", None) or "strict", newline=None,
-    ) as encoded:
-        write(result, encoded)
-        encoded.write("\n")
-        encoded.seek(0)
-        while chunk := encoded.read(64 * 1024):
-            sys.stdout.write(chunk)
+            with io.TextIOWrapper(spool, encoding=encoding, errors=errors) as text:
+                while chunk := text.read(64 * 1024):
+                    sys.stdout.write(chunk)
 
 
 def main():
@@ -959,11 +1055,16 @@ def main():
     parser.add_argument("spec", type=Path, help="compare or dca JSON specification")
     parser.add_argument("--approve-work", metavar="JOB_ID",
                         help="resume this exact job after explicit user confirmation")
+    parser.add_argument("--approve-input", metavar="JOB_ID", help="confirm this large input after review")
     args = parser.parse_args()
     try:
-        spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
-        result = run(args.prices, spec, approved_job=args.approve_work)
-        write_json_result(result)
+        files = [(args.prices, "csv"), (args.spec, "json")]
+        with input_consent("backtest", files, [], args.approve_input):
+            spec = read_json(args.spec)
+            result = run(args.prices, spec, approved_job=args.approve_work)
+            write_json_result(result)
+    except InputConfirmationRequired as pending:
+        parser.exit(3, str(pending) + "\n")
     except WorkConfirmationRequired as pending:
         parser.exit(3, json.dumps(pending.notice, ensure_ascii=False) + "\n")
     except (OSError, csv.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:

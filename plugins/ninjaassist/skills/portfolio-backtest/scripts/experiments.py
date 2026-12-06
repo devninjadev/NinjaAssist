@@ -103,7 +103,7 @@ def _quantiles(values):
     return quantiles
 
 
-def _monte_carlo(spec, compare):
+def _monte_carlo(spec, compare, charge=None):
     if spec.get("contributions"):
         raise ValueError("monte_carlo replays return paths without external contributions")
     simulations = _integer(spec.get("simulations", 500), "simulations", 1, 5000)
@@ -112,6 +112,9 @@ def _monte_carlo(spec, compare):
     portfolios = spec["portfolios"]
     if simulations * horizon * len(portfolios) > MAX_SIMULATION_STEPS:
         raise ValueError("reduce the number of portfolios, simulations, or horizon")
+    if charge is not None:
+        paths = simulations * len(portfolios)
+        charge(work=paths * horizon, records=2 * paths)
     sample = compare(_compare_spec(spec))
     observations = sample["market"]["sessions"] - 1
     max_block = min(horizon, observations)
@@ -219,5 +222,7 @@ EXPERIMENTS = {
 }
 
 
-def run_experiment(spec, compare):
+def run_experiment(spec, compare, charge=None):
+    if spec["mode"] == "monte_carlo":
+        return _monte_carlo(spec, compare, charge)
     return EXPERIMENTS[spec["mode"]](spec, compare)
