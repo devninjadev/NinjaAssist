@@ -32,7 +32,7 @@ class InputConsent(unittest.TestCase):
                 with self.assertRaises(consent.InputConfirmationRequired):
                     read(job)
                 with patch.object(analysis_io, 'MAX_CSV_BYTES', 3):
-                    with self.assertRaisesRegex(ValueError,'input limit'):
+                    with self.assertRaisesRegex(ValueError,'input bytes exceeds limit'):
                         read(job)
 
     def test_approval_is_bound_to_file_role_and_order(self):
@@ -66,3 +66,25 @@ class InputConsent(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'changed'):
                     with analysis_io.csv_rows(path) as reader:
                         list(reader)
+
+    def test_preflight_refuses_symlinks_even_for_small_files(self):
+        with tempfile.TemporaryDirectory() as root:
+            actual = Path(root)/"small.csv"
+            actual.write_text("a\n1\n")
+            link = Path(root)/"link.csv"
+            link.symlink_to(actual)
+            with self.assertRaisesRegex(ValueError, "symbolic links"):
+                with consent.input_consent("survey", [(link, "csv")], [], None):
+                    self.fail("preflight accepted a link")
+
+    def test_consent_does_not_allow_later_symbolic_link(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/"small.csv"
+            path.write_text("a\n1\n")
+            target = Path(root)/"target.csv"
+            with consent.input_consent("survey", [(path, "csv")], [], None):
+                path.rename(target)
+                path.symlink_to(target)
+                with self.assertRaisesRegex(ValueError, "symbolic links"):
+                    with analysis_io.csv_rows(path):
+                        self.fail("an input replaced with a link reached the parser")

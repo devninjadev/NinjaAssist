@@ -68,6 +68,38 @@ class AnalysisIOTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "regular file"):
                 self.rows()
 
+    def test_readers_refuse_file_and_directory_symlinks(self):
+        actual = self.path.parent / "actual"
+        actual.mkdir()
+        record = actual / "record"
+        record.write_text("a\n1\n")
+        leaf_link = self.path.parent / "file-link"
+        leaf_link.symlink_to(record)
+        directory_link = self.path.parent / "directory-link"
+        directory_link.symlink_to(actual, target_is_directory=True)
+        for path in (leaf_link, directory_link / "record"):
+            with self.subTest(path=path.name):
+                with self.assertRaisesRegex(ValueError, "symbolic links"):
+                    with limits.csv_rows(path):
+                        self.fail("linked input reached the CSV parser")
+                with self.assertRaisesRegex(ValueError, "symbolic links"):
+                    limits.read_json(path)
+
+    def test_relative_input_opens_from_current_directory(self):
+        self.path.write_text('{"rows": 1}')
+        original = os.getcwd()
+        try:
+            os.chdir(self.path.parent)
+            self.assertEqual(limits.read_json("./input"), {"rows": 1})
+        finally:
+            os.chdir(original)
+
+    def test_platform_without_no_follow_support_refuses_input(self):
+        self.path.write_text('{"rows": 1}')
+        with patch.object(os, "supports_dir_fd", set()):
+            with self.assertRaisesRegex(ValueError, "requires descriptor-relative no-follow"):
+                limits.read_json(self.path)
+
     def test_input_readers_use_descriptor_size(self):
         for data, read in ((b"a\n1\n", self.rows),
                            (b'{"a": 1}', lambda: limits.read_json(self.path))):

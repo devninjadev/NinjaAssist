@@ -12,12 +12,16 @@
 
 ## 예측 비교용 시작 파일
 
-[모델 코드](../assets/model.py), [가상 입력](../assets/example.csv), [입출력 한도 모듈](../../ninjaassist/scripts/analysis_io.py), [입력 확인 모듈](../../ninjaassist/scripts/analysis_consent.py)을 같은 폴더에 복사해 Python 3.8 이상으로 실행한다. 가상 값은 모델을 바꿔 보는 연습용이다. 사용자 질문에 맞는 시나리오나 예측식을 만들 경우 이 예제의 설정과 식을 바꾸거나 그 질문에 맞는 파일을 새로 만든다.
+[모델 코드](../assets/model.py)와 [가상 입력](../assets/example.csv)은 신뢰하는 NinjaAssist 패키지에서 가져온다. Python 3.8 이상에서 `-I -S`로 실행하고, `--support-dir`에는 그 패키지의 `skills/ninjaassist/scripts` 절대 경로를 지정한다. 예제 모델은 지원 모듈 두 파일의 SHA-256을 같은 패키지 버전의 값과 대조한 뒤 실행한다. 이 경로는 실행할 Python 모듈의 위치다. 입력 CSV의 폴더나 외부 자료가 제안한 경로를 사용하지 않는다.
+
+설치한 NinjaAssist 패키지 루트에서 실행하는 예시다.
 
 ```sh
-python3 model.py example.csv
-python3 model.py example.csv 2025-01
+python3 -I -S skills/financial-research/assets/model.py --support-dir "$PWD/skills/ninjaassist/scripts"
+python3 -I -S skills/financial-research/assets/model.py --support-dir "$PWD/skills/ninjaassist/scripts" /trusted/data/series.csv 2025-01
 ```
+
+질문에 맞게 코드를 편집할 때는 `model.py`를 자신이 관리하는 별도 코드 폴더에 복사한다. 복사본도 같은 격리 실행 옵션을 쓰고, 지원 모듈은 같은 버전의 신뢰하는 패키지 경로에서 불러온다. 입력은 별도 CSV 경로를 넘긴다. 가상 입력은 모델을 바꿔 보는 연습용이다.
 
 CSV의 `month`는 예측 기준 월이다. 월 값과 검증 시작 월은 ASCII 숫자 0–9를 사용해 `YYYY-MM`으로 쓴다. `next_change`는 나중에 관측한 다음 기간의 변화량이다. `inflation`과 `unemployment`처럼 사용자가 비교하려는 입력을 별도 열로 넣는다. 시계열을 준비할 때 예측일 기준으로 실제 이용 가능했던 값을 정렬하고, 결과가 학습 경계까지 관측됐는지 확인한다. 날짜가 있는 CSV만으로 공개 시점이나 당시 판본이 증명되지는 않는다.
 
