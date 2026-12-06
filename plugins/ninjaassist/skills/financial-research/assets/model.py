@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Compare one-feature OLS candidates on a chronological holdout."""
-import argparse
 import csv
 import json
 import io
@@ -8,7 +7,6 @@ import math
 import re
 import statistics
 import sys
-import unicodedata
 from pathlib import Path
 
 script_dir = Path(__file__).resolve().parent
@@ -151,15 +149,8 @@ def run(path, cutoff):
         "models": models,
     }
 
-def terminal_text(value):
-    return "".join(
-        ascii(char)[1:-1] if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else char
-        for char in str(value)
-    )
-
-
 def main(argv=None):
-    parser = argparse.ArgumentParser(
+    parser = analysis_io.AnalysisArgumentParser(
         description="Compare one-feature OLS candidates with a fixed baseline. The bundled example.csv is synthetic. Requires Python 3.8+.",
         epilog=("month is the YYYY-MM forecast origin; the target is the next-period change; "
                 "features must be known at that origin. Blank required values omit a row. "
@@ -182,7 +173,7 @@ def main(argv=None):
         print(pending, file=sys.stderr)
         return 3
     except (InputError, OSError, UnicodeError, csv.Error, statistics.StatisticsError, OverflowError, ValueError) as exc:
-        print(f"error: {terminal_text(exc)}", file=sys.stderr)
+        print(f"error: {analysis_io.terminal_text(exc)}", file=sys.stderr)
         return 2
     sys.stdout.write(output.getvalue())
     return 0

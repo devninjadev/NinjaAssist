@@ -2,7 +2,6 @@
 """Replay long-only portfolios on a daily closing-price panel."""
 from __future__ import annotations
 
-import argparse
 from bisect import bisect_left, bisect_right
 from calendar import monthrange
 from collections import deque
@@ -21,7 +20,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ninjaassist" / "scripts"))
-from analysis_io import MAX_OUTPUT_BYTES, csv_rows, read_json
+from analysis_io import AnalysisArgumentParser, MAX_OUTPUT_BYTES, csv_rows, read_json, terminal_text
 from analysis_consent import InputConfirmationRequired, input_consent
 
 from experiments import Calculation, EXPERIMENTS, prepare_experiment
@@ -798,11 +797,6 @@ def work_limit(spec, mode):
     return min(limits)
 
 
-def check_work_budget(work_units, limit):
-    if work_units > limit:
-        raise ValueError(f"projected work ({work_units} units) exceeds max_work_units ({limit})")
-
-
 MAX_PANEL_CELLS = 1_000_000
 MAX_RETAINED_RECORDS = 300_000
 MAX_LEDGER_POSITIONS = 1_000_000
@@ -811,6 +805,7 @@ MAX_WORK_UNITS = 60_000_000
 
 @dataclass
 class JobBudget:
+    configured_work_limit: int | None = None
     work: int = 0
     records: int = 0
     positions: int = 0
@@ -825,6 +820,9 @@ class JobBudget:
             raise ValueError("job exceeds the absolute work limit; reduce dates or strategy variants")
         if self.records > MAX_RETAINED_RECORDS or self.positions > MAX_LEDGER_POSITIONS:
             raise ValueError("job exceeds the detailed-result limit; reduce dates, windows, or portfolios")
+        limit = self.configured_work_limit
+        if limit is not None and self.projected_units > limit:
+            raise ValueError(f"projected work ({self.projected_units} units) exceeds max_work_units ({limit})")
 
 
 WORK_WARNING = {"compare": 250_000, "dca": 15_000_000}
@@ -847,26 +845,17 @@ def signal_work(market, signal):
 
 def fee_solver_work(market, portfolio, symbols, contributions):
     policy = portfolio.rebalance
-    if policy.band is not None or policy.frequency == "daily":
+    if portfolio.signal or policy.band is not None or policy.frequency == "daily":
         events = market.end - market.start + 1
     else:
         trades = {i for i in policy.sessions(market.dates) if i >= market.start}
         trades.add(market.start)
         trades.update(bisect_left(market.dates, day) for day in contributions)
-        if portfolio.signal:
-            last = None
-            for i, (state, _, _) in enumerate(signal_observations(market, portfolio.signal),
-                                              start=market.start):
-                if state != last:
-                    trades.add(i)
-                last = state
         events = len(trades)
     return FEE_SOLVER_STEPS * events * max(1, len(symbols - {CASH}))
 
 
-def confirm_work(spec, markets, units, hard_limit, approved_job):
-    if hard_limit is not None:
-        check_work_budget(units, hard_limit)
+def confirm_work(spec, markets, units, approved_job):
     threshold = WORK_WARNING.get(spec["mode"], WORK_WARNING["compare"])
     if units <= threshold:
         return
@@ -881,10 +870,9 @@ def confirm_work(spec, markets, units, hard_limit, approved_job):
 
 
 def run(path, spec, *, approved_job=None):
-    limit = work_limit(spec, spec["mode"])
-    budget = JobBudget()
+    budget = JobBudget(configured_work_limit=work_limit(spec, spec["mode"]))
     calculation = prepare_calculation(path, spec, budget)
-    confirm_work(spec, calculation.markets, budget.projected_units, limit, approved_job)
+    confirm_work(spec, calculation.markets, budget.projected_units, approved_job)
     return calculation.evaluate()
 
 
@@ -976,7 +964,7 @@ def prepare_calculation(path, spec, budget):
                         if windows or spec.get("diagnostics") else 0)
     signal_units = sum(signal_work(market, p.signal) for p in portfolios if p.signal)
     budget.charge(work=units + signal_units + diagnostics_rows * len(portfolios),
-                  overhead=len(market.dates) * len(portfolios) + (signal_units if rate else 0),
+                  overhead=len(market.dates) * len(portfolios),
                   records=len(portfolios) * (2 * sessions + diagnostics_rows), positions=2 * units)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])
@@ -1100,7 +1088,7 @@ def write_json_result(result):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = AnalysisArgumentParser(description=__doc__)
     parser.add_argument("prices", type=Path, help="wide daily CSV with date and symbol columns")
     parser.add_argument("spec", type=Path, help="compare or dca JSON specification")
     parser.add_argument("--approve-work", metavar="JOB_ID",
@@ -1118,7 +1106,7 @@ def main():
     except WorkConfirmationRequired as pending:
         parser.exit(3, json.dumps(pending.notice, ensure_ascii=False) + "\n")
     except (OSError, csv.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
-        parser.exit(2, f"backtest: {error}\n")
+        parser.exit(2, f"backtest: {terminal_text(error)}\n")
 
 
 if __name__ == "__main__":

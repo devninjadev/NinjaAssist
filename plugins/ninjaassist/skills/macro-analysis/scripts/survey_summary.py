@@ -1,6 +1,5 @@
 """Summarize unweighted individual point forecasts from a normalized UTF-8 CSV."""
 
-import argparse
 import csv
 import json
 import math
@@ -93,7 +92,7 @@ def write_summary(groups, output):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = analysis_io.AnalysisArgumentParser(description=__doc__)
     parser.add_argument("csv_file", type=Path)
     parser.add_argument("--approve-input", metavar="JOB_ID", help="confirm this large input after review")
     args = parser.parse_args()
@@ -106,7 +105,7 @@ def main():
     except InputConfirmationRequired as pending:
         parser.exit(3, str(pending) + "\n")
     except (OSError, ValueError, csv.Error, OverflowError) as error:
-        parser.exit(2, f"{parser.prog}: {error}\n")
+        parser.exit(2, f"{analysis_io.terminal_text(parser.prog)}: {analysis_io.terminal_text(error)}\n")
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ def _identity(info):
 def input_consent(tool, files, settings, approved):
     snapshots = {}
     sizes = []
+    assignments = []
     for path, kind in files:
         key = os.path.abspath(path)
         info = Path(path).stat()
@@ -34,11 +35,12 @@ def input_consent(tool, files, settings, approved):
         if info.st_size > limit:
             raise ValueError(f"{kind.upper()} exceeds the {limit}-byte input limit; select a smaller input")
         snapshots[key] = _identity(info)
+        assignments.append((kind, key, snapshots[key]))
         threshold = CSV_WARNING_BYTES if kind == "csv" else JSON_WARNING_BYTES
         sizes.append(dict(format=kind, bytes=info.st_size, warning_bytes=threshold))
 
     if any(item["bytes"] > item["warning_bytes"] for item in sizes):
-        identity = json.dumps([tool, settings, snapshots], sort_keys=True).encode("utf-8")
+        identity = json.dumps([tool, settings, assignments], sort_keys=True).encode("utf-8")
         job_id = hashlib.sha256(identity).hexdigest()
         if approved != job_id:
             raise InputConfirmationRequired(dict(

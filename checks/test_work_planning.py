@@ -74,6 +74,23 @@ class WorkPlanning(unittest.TestCase):
                     backtest.run(self.prices, settings)
             self.assertEqual(context.exception.notice["work_units"], 8 + 8 * backtest.FEE_SOLVER_STEPS)
 
+    def test_fee_bearing_signal_waits_for_approval_before_evaluation(self):
+        settings = dict(self.compare, fee_bps=5,
+                        portfolios=[dict(name="signal", signal=dict(self.signal, lookback=2))])
+        expected = backtest.run(self.prices, settings)
+        with patch.dict(backtest.WORK_WARNING, compare=100):
+            with patch.object(backtest, "signal_observations",
+                              side_effect=AssertionError("evaluated before approval")):
+                with self.assertRaisesRegex(ValueError, "exceeds max_work_units"):
+                    backtest.run(self.prices, dict(settings, max_work_units=1))
+                with self.assertRaises(backtest.WorkConfirmationRequired) as context:
+                    backtest.run(self.prices, settings)
+            notice = context.exception.notice
+            sessions = expected["market"]["sessions"]
+            self.assertEqual(notice["work_units"], sessions * (4 + backtest.FEE_SOLVER_STEPS))
+            actual = backtest.run(self.prices, settings, approved_job=notice["job_id"])
+            self.assertEqual(actual, expected)
+
     def test_rolling_dca_fee_accounting_skips_each_windows_initial_purchase(self):
         settings = dict(self.compare, mode="dca", months=1, weights=self.weights, fee_bps=5)
         with patch.dict(backtest.WORK_WARNING, dca=100):

@@ -1,9 +1,11 @@
 """Resource limits for NinjaAssist's packaged analysis tools (Python 3.8+)."""
+import argparse
 import csv
 import io
 import json
 import os
 import stat
+import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -20,6 +22,18 @@ MAX_JSON_TOKENS = 65_536
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 
 INPUT_GUARD = ContextVar("input_guard", default=None)
+
+
+def terminal_text(value):
+    return "".join(
+        ascii(char)[1:-1] if unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else char
+        for char in str(value)
+    )
+
+
+class AnalysisArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(terminal_text(message))
 
 
 def _limit(quantity, maximum):

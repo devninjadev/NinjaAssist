@@ -35,6 +35,26 @@ class InputConsent(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,'input limit'):
                         read(job)
 
+    def test_approval_is_bound_to_file_role_and_order(self):
+        with tempfile.TemporaryDirectory() as root:
+            prices = Path(root)/"prices.csv"
+            settings = Path(root)/"settings.json"
+            prices.write_text("date,A\n2024-01-02,100\n")
+            settings.write_text('{"mode":"compare"}')
+            files = [(prices, "csv"), (settings, "json")]
+            with patch.object(consent, "CSV_WARNING_BYTES", 1), patch.object(consent, "JSON_WARNING_BYTES", 1):
+                with self.assertRaises(consent.InputConfirmationRequired) as pending:
+                    with consent.input_consent("backtest", files, [], None):
+                        self.fail("missing approval")
+                approved = json.loads(str(pending.exception))["job_id"]
+                with consent.input_consent("backtest", files, [], approved):
+                    pass
+                for changed in (list(reversed(files)), [(prices, "json"), (settings, "csv")]):
+                    with self.assertRaises(consent.InputConfirmationRequired) as revised:
+                        with consent.input_consent("backtest", changed, [], approved):
+                            self.fail("stale approval accepted")
+                    self.assertNotEqual(json.loads(str(revised.exception))["job_id"], approved)
+
     def test_replaced_before_open(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'small.csv'
