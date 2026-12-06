@@ -1,10 +1,12 @@
 """Resource limits for NinjaAssist's packaged analysis tools (Python 3.8+)."""
 import argparse
 import csv
+import errno
 import io
 import json
 import os
 import stat
+import sys
 import unicodedata
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -47,27 +49,89 @@ def _check_regular(info, maximum):
         _limit("input bytes", maximum)
 
 
-def regular_size(path, maximum):
-    info = os.stat(path)
-    _check_regular(info, maximum)
-    return info.st_size
+def file_identity(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _open_component(name, flags, parent):
+    try:
+        return os.open(name, flags, dir_fd=parent)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ValueError("input path cannot contain symbolic links or non-directory parents") from None
+        raise
+
+
+def _system_alias(root, parts):
+    # Reopen known OS-managed macOS aliases at fixed destinations, never
+    # following the link target as a path supplied by the filesystem.
+    if sys.platform != "darwin" or parts[0] not in {"var", "tmp", "etc"}:
+        return parts
+    info = os.stat(parts[0], dir_fd=root, follow_symlinks=False)
+    if not stat.S_ISLNK(info.st_mode):
+        return parts
+    target = "private/" + parts[0]
+    if os.readlink(parts[0], dir_fd=root) not in {target, "/" + target}:
+        raise ValueError("input path cannot contain symbolic links")
+    return ["private", *parts]
+
+
+@contextmanager
+def _regular_fd(path, maximum):
+    if not (os.open in os.supports_dir_fd and os.stat in os.supports_dir_fd
+            and os.stat in os.supports_follow_symlinks
+            and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")):
+        raise ValueError("secure input opening requires descriptor-relative no-follow support")
+    name = os.fsdecode(path)
+    parts = [part for part in name.split(os.sep) if part]
+    if not parts or name.endswith(os.sep):
+        raise ValueError("input must be a regular file")
+    absolute = os.path.isabs(name)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(os.sep if absolute else ".", directory_flags)
+    try:
+        if absolute:
+            parts = _system_alias(parent, parts)
+        for component in parts[:-1]:
+            directory = _open_component(component, directory_flags, parent)
+            os.close(parent)
+            parent = directory
+        leaf = parts[-1]
+        observed = os.stat(leaf, dir_fd=parent, follow_symlinks=False)
+        if stat.S_ISLNK(observed.st_mode):
+            raise ValueError("input path cannot contain symbolic links")
+        _check_regular(observed, maximum)
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
+        fd = _open_component(leaf, flags, parent)
+        try:
+            opened = os.fstat(fd)
+            _check_regular(opened, maximum)
+            if file_identity(opened) != file_identity(observed):
+                raise ValueError("input changed before opening; retry with a stable copy")
+            yield fd, opened
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def regular_input_info(path, maximum):
+    with _regular_fd(path, maximum) as (_, info):
+        return info
 
 
 @contextmanager
 def _open_regular(path, maximum):
-    regular_size(path, maximum)
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOCTTY", 0)
-    with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb", buffering=0) as stream:
-        info = os.fstat(stream.fileno())
-        _check_regular(info, maximum)
+    with _regular_fd(path, maximum) as (fd, info):
         guard = INPUT_GUARD.get()
         if guard is not None:
             guard(path, info)
-        with io.BufferedReader(_ByteReader(stream, info.st_size)) as snapshot:
-            yield snapshot
-        final = os.fstat(stream.fileno())
+        with os.fdopen(fd, "rb", buffering=0, closefd=False) as stream:
+            with io.BufferedReader(_ByteReader(stream, info.st_size)) as snapshot:
+                yield snapshot
+        final = os.fstat(fd)
         _check_regular(final, maximum)
-        if (info.st_size, info.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
+        if file_identity(info) != file_identity(final):
             raise ValueError("input changed while reading; retry with a stable copy")
         if guard is not None:
             guard(path, final)

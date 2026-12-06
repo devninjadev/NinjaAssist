@@ -1,22 +1,78 @@
-#!/usr/bin/env python3
 """Compare one-feature OLS candidates on a chronological holdout."""
+import sys
+
+if __name__ == "__main__" and not (sys.flags.isolated and sys.flags.no_site):
+    sys.stderr.write("error: start this model with python3 -I -S\n")
+    raise SystemExit(2)
+
+import argparse
 import csv
+import hashlib
 import json
 import io
 import math
+import os
 import re
+import stat
 import statistics
-import sys
 from pathlib import Path
+from types import ModuleType
 
-script_dir = Path(__file__).resolve().parent
-shared_dir = script_dir.parent.parent / "ninjaassist" / "scripts"
-if (shared_dir / "analysis_io.py").is_file():
-    sys.path.insert(0, str(shared_dir))
-else:
-    sys.path.insert(0, str(script_dir))
-import analysis_io
-from analysis_consent import InputConfirmationRequired, input_consent
+SUPPORT_HASHES = {
+    'analysis_io': "689f46dc2819ea8f1418f43b5fe0ae94e79ea4b2cb95ef8df2d47ad34764d8f9",
+    'analysis_consent': "eaccd2b9a53a261d603010404ee4bdafab8ee3cb3a8cb3713355523c15ef7e00",
+}
+MAX_SUPPORT_BYTES = 64 * 1024
+analysis_io = None
+analysis_consent = None
+_support_root = None
+
+
+def checked_source(filename, expected):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(filename, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SUPPORT_BYTES:
+            raise ImportError("invalid NinjaAssist support file")
+        source = stream.read(MAX_SUPPORT_BYTES + 1)
+    if len(source) > MAX_SUPPORT_BYTES or hashlib.sha256(source).hexdigest() != expected:
+        raise ImportError("NinjaAssist helper does not match this model version")
+    return source
+
+
+def configure_support(directory):
+    global analysis_io, analysis_consent, _support_root
+    if not directory.is_absolute():
+        raise ValueError("NinjaAssist support directory must be an absolute path")
+    root = directory.resolve(strict=True)
+    if _support_root is not None:
+        if root != _support_root:
+            raise ImportError("NinjaAssist support already configured for a different directory")
+        return
+
+    sources = []
+    for name, expected in SUPPORT_HASHES.items():
+        filename = root / f"{name}.py"
+        sources.append((name, filename, checked_source(filename, expected)))
+
+    loaded = []
+    for name, filename, source in sources:
+        module = sys.modules.get(name) if __name__ != "__main__" else None
+        if module is None:
+            module = ModuleType(name)
+            module.__file__ = str(filename)
+            sys.modules[name] = module
+            try:
+                exec(compile(source, str(filename), "exec"), module.__dict__)
+            except Exception:
+                del sys.modules[name]
+                raise
+        elif Path(module.__file__).resolve() != filename:
+            raise ImportError("NinjaAssist support module was loaded from a different directory")
+        loaded.append(module)
+    analysis_io, analysis_consent = loaded
+    _support_root = root
+
 
 MAX_MODEL_ROWS = 24_000
 MAX_MODEL_CELLS = 250_000
@@ -149,8 +205,10 @@ def run(path, cutoff):
         "models": models,
     }
 
-def main(argv=None):
-    parser = analysis_io.AnalysisArgumentParser(
+def model_parser(parser_type):
+    parser = parser_type(
+        prog="model.py",
+        allow_abbrev=False,
         description="Compare one-feature OLS candidates with a fixed baseline. The bundled example.csv is synthetic. Requires Python 3.8+.",
         epilog=("month is the YYYY-MM forecast origin; the target is the next-period change; "
                 "features must be known at that origin. Blank required values omit a row. "
@@ -160,16 +218,40 @@ def main(argv=None):
     parser.add_argument("csv_file", nargs="?", default=str(DEFAULT_CSV), help="input CSV")
     parser.add_argument("holdout_start", nargs="?", default=HOLDOUT_START, help="first evaluation month, YYYY-MM")
     parser.add_argument("--approve-input", metavar="JOB_ID", help="confirm this large input after review")
-    args = parser.parse_args(argv)
+    parser.add_argument("--support-dir", type=Path,
+                        help="absolute path to trusted NinjaAssist skills/ninjaassist/scripts")
+    return parser
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv in (["--help"], ["-h"]):
+        model_parser(argparse.ArgumentParser).print_help()
+        return 0
+    bootstrap = argparse.ArgumentParser(prog="model.py", add_help=False, allow_abbrev=False)
+    bootstrap.add_argument("--support-dir", type=Path)
+    support, _ = bootstrap.parse_known_args(argv)
+    if support.support_dir is not None:
+        try:
+            configure_support(support.support_dir)
+        except (OSError, ImportError, ValueError):
+            print("error: --support-dir must contain the matching NinjaAssist helper files",
+                  file=sys.stderr)
+            return 2
+    if analysis_io is None:
+        print("error: supply the trusted NinjaAssist scripts directory with --support-dir",
+              file=sys.stderr)
+        return 2
+    args = model_parser(analysis_io.AnalysisArgumentParser).parse_args(argv)
     try:
-        with input_consent("model", [(args.csv_file, "csv")],
+        with analysis_consent.input_consent("model", [(args.csv_file, "csv")],
                            [args.holdout_start, TARGET_COLUMN, FEATURE_COLUMNS, BASELINE_PREDICTION], args.approve_input):
             result = run(Path(args.csv_file), args.holdout_start)
             output = io.StringIO()
             writer = analysis_io.BoundedTextWriter(output, limit=MAX_MODEL_OUTPUT_BYTES)
             json.dump(result, writer, indent=2, allow_nan=False)
             writer.write("\n")
-    except InputConfirmationRequired as pending:
+    except analysis_consent.InputConfirmationRequired as pending:
         print(pending, file=sys.stderr)
         return 3
     except (InputError, OSError, UnicodeError, csv.Error, statistics.StatisticsError, OverflowError, ValueError) as exc:

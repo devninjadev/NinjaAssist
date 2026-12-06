@@ -23,6 +23,7 @@ def module(name, path):
 
 
 model = module('starter_model', SKILLS / 'financial-research/assets/model.py')
+model.configure_support(SKILLS / 'ninjaassist/scripts')
 survey = module('survey_summary', SKILLS / 'macro-analysis/scripts/survey_summary.py')
 
 
@@ -105,13 +106,53 @@ class UtilityLimits(unittest.TestCase):
             self.assertEqual(model.main([str(model.DEFAULT_CSV)]), 2)
         self.assertEqual(out.getvalue(), '')
 
-    def test_copy_documented_model_files(self):
-        for src in (SKILLS / 'financial-research/assets/model.py', model.DEFAULT_CSV,
-                    SKILLS / 'ninjaassist/scripts/analysis_io.py', SKILLS / 'ninjaassist/scripts/analysis_consent.py'):
-            shutil.copy2(src, self.folder / src.name)
-        result = subprocess.run([sys.executable, str(self.folder / 'model.py')], cwd=self.folder,
+    def test_copied_model_uses_explicit_trusted_helpers(self):
+        model_path = SKILLS / 'financial-research/assets/model.py'
+        support = SKILLS / 'ninjaassist/scripts'
+        code = self.folder / 'code'
+        data = self.folder / 'data'
+        code.mkdir()
+        data.mkdir()
+        copied_model = code / 'model.py'
+        example = data / 'example.csv'
+        shutil.copy2(model_path, copied_model)
+        shutil.copy2(model.DEFAULT_CSV, example)
+        for name in ('statistics.py', 'analysis_io.py'):
+            placeholder = code / name
+            placeholder.write_text('Not Python source')
+        command = [sys.executable, '-I', '-S', '-B']
+        args = ['--support-dir', str(support), str(example)]
+        trusted = subprocess.run(command + [str(model_path), *args], capture_output=True, check=True)
+        copied = subprocess.run(command + [str(copied_model), *args], cwd=data,
                                 capture_output=True, check=True)
-        self.assertEqual(json.loads(result.stdout)['counts']['source_rows'], 48)
+        self.assertEqual(copied.stdout, trusted.stdout)
+        self.assertEqual(json.loads(copied.stdout)['counts']['source_rows'], 48)
+
+        different = self.folder / 'different'
+        different.mkdir()
+        for name in ('analysis_io.py', 'analysis_consent.py'):
+            (different / name).write_text('Not the matching NinjaAssist file')
+        unverified = subprocess.run(
+            command + [str(copied_model), '--support-dir', str(different), str(example)],
+            cwd=data, capture_output=True,
+        )
+        self.assertEqual(unverified.returncode, 2)
+        self.assertIn(b'matching NinjaAssist helper files', unverified.stderr)
+        self.assertEqual(unverified.stdout, b'')
+
+        no_support = subprocess.run(command + [str(copied_model), str(example)], cwd=data,
+                                    capture_output=True)
+        self.assertEqual(no_support.returncode, 2)
+        self.assertIn(b'supply the trusted NinjaAssist', no_support.stderr)
+        self.assertEqual(no_support.stdout, b'')
+
+        for flags in (['-S'], ['-I']):
+            with self.subTest(flags=flags):
+                no_isolation = subprocess.run([sys.executable, *flags, str(copied_model), *args],
+                                              cwd=data, capture_output=True)
+                self.assertEqual(no_isolation.returncode, 2)
+                self.assertIn(b'python3 -I -S', no_isolation.stderr)
+                self.assertEqual(no_isolation.stdout, b'')
 
 
 if __name__ == '__main__':
