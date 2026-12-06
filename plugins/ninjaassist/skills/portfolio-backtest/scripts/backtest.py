@@ -7,6 +7,7 @@ from bisect import bisect_left
 from calendar import monthrange
 from collections import deque
 import csv
+import hashlib
 from dataclasses import dataclass
 from datetime import date
 from itertools import chain, groupby
@@ -791,11 +792,41 @@ def check_work_budget(work_units, limit):
         raise ValueError(f"projected work ({work_units} units) exceeds max_work_units ({limit})")
 
 
-def run(path, spec):
+WORK_WARNING = {"compare": 250_000, "dca": 15_000_000}
+
+
+class WorkConfirmationRequired(ValueError):
+    def __init__(self, mode, units, threshold, job_id):
+        self.notice = dict(status="confirmation_required", mode=mode, work_units=units,
+                           warning_threshold=threshold, job_id=job_id,
+                           message="계산 시간과 메모리 사용량이 커질 수 있습니다. 상세 원장을 대화로 읽으면 토큰 사용량도 늘어납니다. 이 조건으로 진행할까요?")
+        super().__init__(self.notice["message"])
+
+
+def confirm_work(spec, market, units, hard_limit, approved_job):
+    if hard_limit is not None:
+        check_work_budget(units, hard_limit)
+    threshold = WORK_WARNING[spec["mode"]]
+    if units <= threshold:
+        return
+    digest = hashlib.sha256()
+    encoder = json.JSONEncoder(default=date.isoformat, ensure_ascii=True, allow_nan=False)
+    for part in encoder.iterencode([spec, market.dates, market.closes]):
+        digest.update(part.encode("ascii"))
+    job_id = digest.hexdigest()
+    if approved_job != job_id:
+        raise WorkConfirmationRequired(spec["mode"], units, threshold, job_id)
+
+
+def run(path, spec, *, approved_job=None):
+    return _run(path, spec, approved_job, warn=True)
+
+
+def _run(path, spec, approved_job, warn):
     mode = spec["mode"]
     limit = work_limit(spec, mode)
     if mode in EXPERIMENTS:
-        return run_experiment(spec, lambda comparison: run(path, comparison))
+        return run_experiment(spec, lambda comparison: _run(path, comparison, None, warn=False))
     initial = number(spec.get("initial", 0) if mode == "tactical_dca" else spec["initial"], "initial")
     rate = number(spec.get("fee_bps", 0), "fee_bps") / 10000
     if rate >= 1:
@@ -817,11 +848,11 @@ def run(path, spec):
             drawdown_filter = parse_drawdown_filter(spec["drawdown_filter"])
             symbols.add(drawdown_filter.symbol)
         market = read_market(path, symbols, spec, 0)
-        if limit is not None:
+        if warn or limit is not None:
             months = integer(spec["months"], "months")
             projected = sum(2 * (end - start + 1) * len(target) + months
                             for start, end in dca_window_bounds(market, months))
-            check_work_budget(projected, limit)
+            confirm_work(spec, market, projected, limit, approved_job)
         return rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter)
     if mode != "compare":
         raise ValueError("unknown backtest mode: " + str(mode))
@@ -856,10 +887,10 @@ def run(path, spec):
             raise ValueError("specify either risk_free_rate or risk_free_symbol")
         symbols.add(risk_free_symbol)
     market = read_market(path, symbols, spec, warmup)
-    if limit is not None:
+    if warn or limit is not None:
         width = sum(len(p.signal.risk_on.keys() | p.signal.risk_off.keys()) if p.signal
                     else len(p.target) for p in portfolios)
-        check_work_budget((market.end - market.start + 1) * width, limit)
+        confirm_work(spec, market, (market.end - market.start + 1) * width, limit, approved_job)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])
     for raw_day, amount in spec.get("contributions", {}).items():
@@ -926,11 +957,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("prices", type=Path, help="wide daily CSV with date and symbol columns")
     parser.add_argument("spec", type=Path, help="compare or dca JSON specification")
+    parser.add_argument("--approve-work", metavar="JOB_ID",
+                        help="resume this exact job after explicit user confirmation")
     args = parser.parse_args()
     try:
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
-        result = run(args.prices, spec)
+        result = run(args.prices, spec, approved_job=args.approve_work)
         write_json_result(result)
+    except WorkConfirmationRequired as pending:
+        parser.exit(3, json.dumps(pending.notice, ensure_ascii=False) + "\n")
     except (OSError, csv.Error, ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
         parser.exit(2, f"backtest: {error}\n")
 
