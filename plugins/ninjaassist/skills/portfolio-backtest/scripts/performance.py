@@ -53,7 +53,9 @@ def ratio(numerator, denominator):
     return numerator / denominator
 
 
-def diversification_ratio(ledger, closes):
+def diversification_ratio(ledger, closes, asset_volatilities=None):
+    if asset_volatilities is None:
+        asset_volatilities = {}
     lagged = [row["weights"] for row in ledger[:-1]]
     if len(lagged) < 2:
         return None
@@ -63,8 +65,10 @@ def diversification_ratio(ledger, closes):
     numerator = 0.0
     for symbol in symbols:
         asset_returns = returns(closes[symbol])
+        if symbol not in asset_volatilities:
+            asset_volatilities[symbol] = volatility(asset_returns)
         weights = [row.get(symbol, 0.0) for row in lagged]
-        numerator += fmean(weights) * volatility(asset_returns)
+        numerator += fmean(weights) * asset_volatilities[symbol]
         for index, (weight, market_return) in enumerate(zip(weights, asset_returns)):
             pure_returns[index] += weight * market_return
     return ratio(numerator, volatility(pure_returns))
@@ -81,12 +85,12 @@ def beta_from_covariance(covariance, reference_volatility):
 
 def portfolio_metrics(ledger, closes, *, annualized_twr, max_drawdown, annualization,
                       benchmark_ledger=None, risk_free_rate=0.0, risk_free_closes=None,
-                      beta_closes=None, beta_enabled=True):
+                      beta_closes=None, beta_enabled=True, asset_volatilities=None):
     levels = [row["twr_index"] for row in ledger]
     daily = returns(levels)
     if risk_free_closes is None:
         daily_rate = math.expm1(math.log1p(risk_free_rate) / annualization)
-        excess = [change - daily_rate for change in daily]
+        excess = daily if daily_rate == 0 else [change - daily_rate for change in daily]
     else:
         if len(risk_free_closes) != len(ledger):
             raise ValueError("risk-free series and portfolio ledger must cover the same dates")
@@ -99,7 +103,8 @@ def portfolio_metrics(ledger, closes, *, annualized_twr, max_drawdown, annualiza
     sharpe = sortino = upi = None
     if daily_excess_mean is not None:
         downside = math.sqrt(fmean(min(0.0, value) ** 2 for value in excess))
-        sharpe = ratio(daily_excess_mean * scale, volatility(excess))
+        excess_volatility = volatility(excess)
+        sharpe = ratio(daily_excess_mean * scale, excess_volatility)
         sortino = ratio(daily_excess_mean * scale, downside)
         upi = ratio(daily_excess_mean * annualization, ulcer)
 
@@ -110,7 +115,8 @@ def portfolio_metrics(ledger, closes, *, annualized_twr, max_drawdown, annualiza
         benchmark = returns([row["twr_index"] for row in benchmark_ledger])
         if len(daily) >= 2:
             covariance = sample_covariance(daily, benchmark)
-            portfolio_volatility, benchmark_volatility = stdev(daily), stdev(benchmark)
+            portfolio_volatility = excess_volatility if excess is daily else stdev(daily)
+            benchmark_volatility = stdev(benchmark)
             if beta_enabled and beta_closes is None:
                 beta = beta_from_covariance(covariance, benchmark_volatility)
             correlation = (covariance / (portfolio_volatility * benchmark_volatility)
@@ -135,7 +141,7 @@ def portfolio_metrics(ledger, closes, *, annualized_twr, max_drawdown, annualiza
         "calmar": ratio(annualized_twr, abs(max_drawdown)),
         "ulcer_index": ulcer,
         "upi": upi,
-        "diversification_ratio": diversification_ratio(ledger, closes),
+        "diversification_ratio": diversification_ratio(ledger, closes, asset_volatilities),
         "beta": beta,
         "benchmark_correlation": correlation,
         "tracking_error": tracking_error,
