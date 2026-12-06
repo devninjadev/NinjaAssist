@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from calendar import monthrange
 from collections import deque
 import csv
@@ -24,11 +24,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "ninjaassist" / "sc
 from analysis_io import MAX_OUTPUT_BYTES, csv_rows, read_json
 from analysis_consent import InputConfirmationRequired, input_consent
 
-from experiments import EXPERIMENTS, run_experiment
+from experiments import Calculation, EXPERIMENTS, prepare_experiment
 from performance import diagnostics, drawdown_from_peak, portfolio_metrics
 
 
 CASH = "CASH"
+FEE_SOLVER_STEPS = 48
+RETURN_SOLVER_STEPS = 72
 PERIODS = {
     "daily": lambda day: day,
     "weekly": lambda day: day.isocalendar()[:2],
@@ -295,7 +297,7 @@ def rebalance(holdings, target, rate):
     if rate:
         positions = [(target.get(symbol, 0), holdings.get(symbol, 0)) for symbol in symbols]
         lower, upper = 0.0, total
-        for _ in range(48):
+        for _ in range(FEE_SOLVER_STEPS):
             midpoint = (lower + upper) / 2
             notional = sum(abs(midpoint * weight - amount) for weight, amount in positions)
             if midpoint + rate * notional > total:
@@ -379,7 +381,7 @@ def money_weighted_return(start, end, flows, ending):
     if excess(-745 / years) >= 0 or excess(709) <= 0:
         return None
     lower, upper = -745 / years, 709.0
-    for _ in range(72):
+    for _ in range(RETURN_SOLVER_STEPS):
         midpoint = (lower + upper) / 2
         if excess(midpoint) > 0:
             upper = midpoint
@@ -673,7 +675,7 @@ def tactical_funding(market, target, trigger, contributions, reserve, rate, max_
     return dict(stats=stats, ledger=ledger, purchases=purchases)
 
 
-def run_tactical_dca(path, spec, initial, rate, budget):
+def prepare_tactical_dca(path, spec, initial, rate, budget):
     target = weights(spec["weights"])
     reserve = spec.get("reserve", CASH)
     if not isinstance(reserve, str) or not reserve:
@@ -690,7 +692,8 @@ def run_tactical_dca(path, spec, initial, rate, budget):
     warmup = rule.lookback + rule.lag - 1
     market = read_market(path, set(target) | {reserve, rule.symbol}, spec, warmup)
     sessions = market.end - market.start + 1
-    budget.charge(work=2 * sessions * len(target), records=4 * sessions)
+    budget.charge(work=2 * sessions * len(target) + signal_work(market, rule),
+                  records=4 * sessions)
     dates = market.dates[market.start:market.end + 1]
     active = set(dates)
     contributions = {}
@@ -711,12 +714,16 @@ def run_tactical_dca(path, spec, initial, rate, budget):
             contributions[day] = contributions.get(day, 0.0) + amount
     if not contributions:
         raise ValueError("tactical DCA needs initial funds or contributions")
-    regular = tactical_funding(market, target, None, contributions, reserve, rate, None)
-    tactical = tactical_funding(market, target, (rule, when == "risk_on"),
-                               contributions, reserve, rate, max_wait)
-    return dict(mode="tactical_dca", market=market.metadata, reserve=reserve,
-                max_wait_days=max_wait, regular=regular, tactical=tactical,
-                ending_value_difference=tactical["stats"]["ending_value"] - regular["stats"]["ending_value"])
+    budget.charge(work=2 * len(contributions) * (RETURN_SOLVER_STEPS + 2))
+
+    def evaluate():
+        regular = tactical_funding(market, target, None, contributions, reserve, rate, None)
+        tactical = tactical_funding(market, target, (rule, when == "risk_on"),
+                                   contributions, reserve, rate, max_wait)
+        return dict(mode="tactical_dca", market=market.metadata, reserve=reserve,
+                    max_wait_days=max_wait, regular=regular, tactical=tactical,
+                    ending_value_difference=tactical["stats"]["ending_value"] - regular["stats"]["ending_value"])
+    return Calculation((market,), evaluate)
 
 
 def attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_free_rate):
@@ -807,9 +814,11 @@ class JobBudget:
     work: int = 0
     records: int = 0
     positions: int = 0
+    projected_units: int = 0
 
-    def charge(self, *, work=0, records=0, positions=0):
-        self.work += work
+    def charge(self, *, work=0, overhead=0, records=0, positions=0):
+        self.work += work + overhead
+        self.projected_units += work
         self.records += records
         self.positions += positions
         if self.work > MAX_WORK_UNITS:
@@ -829,15 +838,42 @@ class WorkConfirmationRequired(ValueError):
         super().__init__(self.notice["message"])
 
 
-def confirm_work(spec, market, units, hard_limit, approved_job):
+def signal_work(market, signal):
+    sessions = market.end - market.start + 1
+    if signal.kind == "sma" and signal.lookback <= 64:
+        return sessions * signal.lookback
+    return sessions + signal.lookback - 1
+
+
+def fee_solver_work(market, portfolio, symbols, contributions):
+    policy = portfolio.rebalance
+    if policy.band is not None or policy.frequency == "daily":
+        events = market.end - market.start + 1
+    else:
+        trades = {i for i in policy.sessions(market.dates) if i >= market.start}
+        trades.add(market.start)
+        trades.update(bisect_left(market.dates, day) for day in contributions)
+        if portfolio.signal:
+            last = None
+            for i, (state, _, _) in enumerate(signal_observations(market, portfolio.signal),
+                                              start=market.start):
+                if state != last:
+                    trades.add(i)
+                last = state
+        events = len(trades)
+    return FEE_SOLVER_STEPS * events * max(1, len(symbols - {CASH}))
+
+
+def confirm_work(spec, markets, units, hard_limit, approved_job):
     if hard_limit is not None:
         check_work_budget(units, hard_limit)
-    threshold = WORK_WARNING[spec["mode"]]
+    threshold = WORK_WARNING.get(spec["mode"], WORK_WARNING["compare"])
     if units <= threshold:
         return
     digest = hashlib.sha256()
     encoder = json.JSONEncoder(default=date.isoformat, ensure_ascii=True, allow_nan=False)
-    for part in encoder.iterencode([spec, market.dates, market.closes]):
+    inputs = [spec, [(m.metadata, m.dates, m.closes) for m in markets]]
+    for part in encoder.iterencode(inputs):
         digest.update(part.encode("ascii"))
     job_id = digest.hexdigest()
     if approved_job != job_id:
@@ -845,21 +881,24 @@ def confirm_work(spec, market, units, hard_limit, approved_job):
 
 
 def run(path, spec, *, approved_job=None):
-    return _run(path, spec, approved_job, JobBudget(), warn=True)
+    limit = work_limit(spec, spec["mode"])
+    budget = JobBudget()
+    calculation = prepare_calculation(path, spec, budget)
+    confirm_work(spec, calculation.markets, budget.projected_units, limit, approved_job)
+    return calculation.evaluate()
 
 
-def _run(path, spec, approved_job, budget, warn):
+def prepare_calculation(path, spec, budget):
     mode = spec["mode"]
-    limit = work_limit(spec, mode)
     if mode in EXPERIMENTS:
-        return run_experiment(spec, lambda comparison: _run(path, comparison, None, budget, warn=False),
-                              charge=budget.charge)
+        return prepare_experiment(spec, lambda comparison: prepare_calculation(path, comparison, budget),
+                                  charge=budget.charge)
     initial = number(spec.get("initial", 0) if mode == "tactical_dca" else spec["initial"], "initial")
     rate = number(spec.get("fee_bps", 0), "fee_bps") / 10000
     if rate >= 1:
         raise ValueError("fee_bps must be below 10000")
     if mode == "tactical_dca":
-        return run_tactical_dca(path, spec, initial, rate, budget)
+        return prepare_tactical_dca(path, spec, initial, rate, budget)
     if not initial:
         raise ValueError("initial must be positive")
     if mode == "dca":
@@ -876,14 +915,19 @@ def _run(path, spec, approved_job, budget, warn):
             symbols.add(drawdown_filter.symbol)
         market = read_market(path, symbols, spec, 0)
         months = integer(spec["months"], "months")
-        projected = 0
+        policy = schedule(spec)
+        scheduled = sorted(policy.sessions(market.dates)) if rate and policy.band is None else []
+        solver_per_session = 2 * FEE_SOLVER_STEPS * max(1, len(target.keys() - {CASH}))
         for start, end in dca_window_bounds(market, months):
-            units = 2 * (end - start + 1) * len(target) + months
-            budget.charge(work=units, records=1 + min(months, end - start + 1))
-            projected += units
-        if warn or limit is not None:
-            confirm_work(spec, market, projected, limit, approved_job)
-        return rolling_dca(market, spec, target, rate, initial, reserve, drawdown_filter)
+            span = end - start + 1
+            units = 2 * span * len(target) + months
+            if rate:
+                events = (span - 1 if policy.band is not None else
+                          bisect_right(scheduled, end) - bisect_right(scheduled, start))
+                units += events * solver_per_session
+            budget.charge(work=units, records=1 + min(months, span))
+        return Calculation((market,), lambda: rolling_dca(
+            market, spec, target, rate, initial, reserve, drawdown_filter))
     if mode != "compare":
         raise ValueError("unknown backtest mode: " + str(mode))
     portfolios = [parse_portfolio(config) for config in spec["portfolios"]]
@@ -918,9 +962,9 @@ def _run(path, spec, approved_job, budget, warn):
         symbols.add(risk_free_symbol)
     market = read_market(path, symbols, spec, warmup)
     sessions = market.end - market.start + 1
-    width = sum(len(p.signal.risk_on.keys() | p.signal.risk_off.keys()) if p.signal
-                else len(p.target) for p in portfolios)
-    units = sessions * width
+    targets = [p.signal.risk_on.keys() | p.signal.risk_off.keys() if p.signal
+               else set(p.target) for p in portfolios]
+    units = sessions * sum(map(len, targets))
     windows = spec.get("rolling_windows", [])
     if not isinstance(windows, list) or len(windows) > 10 or any(
         type(size) is not int or size < 1 for size in windows
@@ -928,13 +972,12 @@ def _run(path, spec, approved_job, budget, warn):
         raise ValueError("rolling_windows must contain up to 10 positive session counts")
     # Trades, ledgers, drawdowns and the three period summaries have at most
     # one row per session each. Each rolling window omits its warmup rows.
-    rows = 2 * sessions
-    if windows or spec.get("diagnostics"):
-        rows += 4 * sessions + sum(max(0, sessions - size) for size in windows)
-    budget.charge(work=units + len(market.dates) * len(portfolios),
-                  records=len(portfolios) * rows, positions=2 * units)
-    if warn or limit is not None:
-        confirm_work(spec, market, units, limit, approved_job)
+    diagnostics_rows = (4 * sessions + sum(max(0, sessions - size) for size in windows)
+                        if windows or spec.get("diagnostics") else 0)
+    signal_units = sum(signal_work(market, p.signal) for p in portfolios if p.signal)
+    budget.charge(work=units + signal_units + diagnostics_rows * len(portfolios),
+                  overhead=len(market.dates) * len(portfolios) + (signal_units if rate else 0),
+                  records=len(portfolios) * (2 * sessions + diagnostics_rows), positions=2 * units)
     contributions = {}
     active_dates = set(market.dates[market.start:market.end + 1])
     for raw_day, amount in spec.get("contributions", {}).items():
@@ -944,14 +987,21 @@ def _run(path, spec, approved_job, budget, warn):
         amount = number(amount, f"contribution {day}")
         if amount:
             contributions[day] = amount
-    results = [replay(market, portfolio, initial, rate, contributions) for portfolio in portfolios]
-    if benchmark is not None:
-        baseline = next(result["stats"] for result in results if result["name"] == benchmark)
-        for result in results:
-            stats = result["stats"]
-            stats["excess_cumulative_twr"] = stats["cumulative_twr"] - baseline["cumulative_twr"]
-    attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_free_rate)
-    return dict(mode="compare", market=market.metadata, benchmark=benchmark, portfolios=results)
+    budget.charge(work=len(contributions) * len(portfolios) * (RETURN_SOLVER_STEPS + 2))
+    if rate:
+        for portfolio, target_symbols in zip(portfolios, targets):
+            budget.charge(work=fee_solver_work(market, portfolio, target_symbols, contributions))
+
+    def evaluate():
+        results = [replay(market, portfolio, initial, rate, contributions) for portfolio in portfolios]
+        if benchmark is not None:
+            baseline = next(result["stats"] for result in results if result["name"] == benchmark)
+            for result in results:
+                stats = result["stats"]
+                stats["excess_cumulative_twr"] = stats["cumulative_twr"] - baseline["cumulative_twr"]
+        attach_performance(results, market, spec, benchmark, risk_free_symbol, risk_free_rate)
+        return dict(mode="compare", market=market.metadata, benchmark=benchmark, portfolios=results)
+    return Calculation((market,), evaluate)
 
 
 class CappedOutput(io.RawIOBase):

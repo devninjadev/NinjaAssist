@@ -49,7 +49,8 @@ def _open_regular(path, maximum):
         guard = INPUT_GUARD.get()
         if guard is not None:
             guard(path, info)
-        yield stream
+        with io.BufferedReader(_ByteReader(stream, info.st_size)) as snapshot:
+            yield snapshot
         final = os.fstat(stream.fileno())
         _check_regular(final, maximum)
         if (info.st_size, info.st_mtime_ns) != (final.st_size, final.st_mtime_ns):
@@ -59,10 +60,9 @@ def _open_regular(path, maximum):
 
 
 class _ByteReader(io.RawIOBase):
-    def __init__(self, source, maximum):
+    def __init__(self, source, snapshot_size):
         self.source = source
-        self.maximum = maximum
-        self.remaining = maximum
+        self.remaining = snapshot_size
 
     def readable(self):
         return True
@@ -70,7 +70,7 @@ class _ByteReader(io.RawIOBase):
     def readinto(self, buffer):
         count = self.source.readinto(memoryview(buffer)[:self.remaining + 1])
         if count > self.remaining:
-            _limit("input bytes", self.maximum)
+            raise ValueError("input changed while reading; retry with a stable copy")
         self.remaining -= count
         return count
 
@@ -144,8 +144,7 @@ class _CSVRows:
 
 @contextmanager
 def csv_rows(path, strict=False):
-    with _open_regular(path, MAX_CSV_BYTES) as source:
-        buffer = io.BufferedReader(_ByteReader(source, MAX_CSV_BYTES))
+    with _open_regular(path, MAX_CSV_BYTES) as buffer:
         with io.TextIOWrapper(buffer, encoding="utf-8-sig", newline="") as stream:
             yield _CSVRows(stream, strict)
 
@@ -188,12 +187,10 @@ def _json_shape(text):
 
 def read_json(path):
     with _open_regular(path, MAX_JSON_BYTES) as stream:
-        raw = stream.read(MAX_JSON_BYTES + 1)
-        if len(raw) > MAX_JSON_BYTES:
-            _limit("JSON input bytes", MAX_JSON_BYTES)
-        text = raw.decode("utf-8-sig")
-        _json_shape(text)
-        return json.loads(text)
+        raw = stream.read()
+    text = raw.decode("utf-8-sig")
+    _json_shape(text)
+    return json.loads(text)
 
 
 class BoundedTextWriter:

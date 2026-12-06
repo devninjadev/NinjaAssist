@@ -104,7 +104,7 @@ Antigravity에서는 별도 접두사 없이 질문에 따라 스킬이 자동 �
 | 스킬 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 | `plugins/ninjaassist/skills/` 공용 |
 | 기본 보고서 출력 | 비공개 ChatGPT Page | Claude 아티팩트(HTML) | Antigravity 아티팩트(Markdown·독립 HTML) |
 
-스킬 본문과 참고 문서, 스크립트는 공용이다. 보고서 전달만 환경을 감지해 Pages 도구가 있으면 ChatGPT Page, Claude 아티팩트 도구가 있으면 Claude 아티팩트(HTML, 첫 본문 요소 `<h1>핵심 요점</h1>`), Antigravity 환경이면 Antigravity 아티팩트(기본 Markdown 첫 본문 `# 핵심 요점`, 대화형 시각화·요청 시 독립 HTML)로 게시하고 해당하는 문서 도구가 없으면 채팅으로 전달한다. `agents/openai.yaml`은 Codex만 읽는다. 버핏식 가치투자·기업 분석·ETF 분석의 `allow_implicit_invocation: false`에 해당하는 설정은 Claude와 Antigravity에 없다. Claude의 `disable-model-invocation`은 라우터가 스킬을 여는 것까지 막고, Antigravity는 모든 스킬을 `description` 기반 점진적 공개(progressive disclosure)로 로드하기 때문이다.
+스킬 본문과 참고 문서, 스크립트는 공용이다. 보고서 전달만 환경을 감지해 Pages 도구가 있으면 ChatGPT Page, Claude 아티팩트 도구가 있으면 Claude 아티팩트(HTML, 첫 본문 요소 `<h1>핵심 요점</h1>`), Antigravity 환경이면 Antigravity 아티팩트(기본 Markdown 첫 본문 `# 핵심 요점`, 대화형 시각화·요청 시 독립 HTML)로 게시하고 해당하는 문서 도구가 없으면 채팅으로 전달한다. Claude와 Antigravity의 HTML 보고서는 외부 리소스를 자동으로 불러오지 않으며 출처는 일반 링크로 남긴다. `agents/openai.yaml`은 Codex만 읽는다. 버핏식 가치투자·기업 분석·ETF 분석의 `allow_implicit_invocation: false`에 해당하는 설정은 Claude와 Antigravity에 없다. Claude의 `disable-model-invocation`은 라우터가 스킬을 여는 것까지 막고, Antigravity는 모든 스킬을 `description` 기반 점진적 공개(progressive disclosure)로 로드하기 때문이다.
 
 ## 동작 확인
 
