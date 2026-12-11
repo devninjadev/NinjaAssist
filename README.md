@@ -4,6 +4,8 @@ NinjaAssist는 산업·기업·ETF·원자재·크립토와 거시경제를 분�
 
 실제 기업은 기준일까지 공개된 공시와 후속 소식을 확인한다. 예를 들어 이익이 늘었는데 현금이 줄었다면 운전자본 주석을 추적하고, ROE 상승이 영업 개선에서 왔는지 물으면 영업수익성과 차입 효과를 분해한다. 관련 문헌의 계산 기준은 패키지에서 읽을 수 있다. [기업 분석 방법](plugins/ninjaassist/skills/company-analysis/references/methods.md)
 
+기업의 구조적 변화가 종합 분석을 좌우하면 재평가 관찰 카드로 이익 전망과 평가배수의 변화를 따로 본다. 다음 공시에서 가설을 강화하거나 약화할 조건을 적고, 기존 카드를 점검하는 뉴스 브리핑에서는 새로 확인한 근거로 무엇이 달라졌는지 설명한다. [재평가 관찰 카드](plugins/ninjaassist/skills/company-analysis/references/rerating-watchcards.md)
+
 ## 금융 리서치
 
 “물가가 내려갈 때 S&P 500의 P/E가 오르는 이유가 뭘까?”처럼 궁금한 점부터 말하면 된다. 물가와 금리의 관계, 지수 가격과 기업 이익의 영향을 따로 확인하고, 비교할 자료가 부족하면 판단을 보류한 이유를 설명한다. 사용자가 변수나 가정을 바꾸고 싶으면 입력과 식을 편집할 수 있는 모델로 옮겨 다시 계산한다. [금융 리서치 스킬](plugins/ninjaassist/skills/financial-research/SKILL.md) · [모델 예제](plugins/ninjaassist/skills/financial-research/references/models.md) · [검증 사례](checks/financial-research.md)
