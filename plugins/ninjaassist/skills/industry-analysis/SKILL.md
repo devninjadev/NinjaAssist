@@ -5,6 +5,8 @@ description: 산업이나 세부 시장의 밸류체인, 수요·공급·재고 
 
 # 산업 분석
 
+복합 과제에서 개념·방법·검증 기준이 열려 있으면 본 작업 전에 [reframe·sharpen 적용 기준](../ninjaassist/references/refinement.md)을 한 번 적용한다. 단순 작업이나 이미 검토한 결정은 건너뛴다.
+
 어떤 제품이나 서비스에서 어느 단계의 물량, 가격 또는 이익이 바뀌는지 확인한다. 분석을 시작할 때 [공통 분석 지침](../ninjaassist/references/analysis.md)을 읽고, 조사 질문에 맞는 방법과 원자료를 고른다.
 
 | 질문 | 열어볼 방법 |
