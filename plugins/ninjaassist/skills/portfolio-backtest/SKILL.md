@@ -5,6 +5,8 @@ description: 고정 비중 포트폴리오와 벤치마크, 일시투자와 분�
 
 # 포트폴리오 백테스트
 
+복합 과제에서 개념·방법·검증 기준이 열려 있으면 본 작업 전에 [reframe·sharpen 적용 기준](../ninjaassist/references/refinement.md)을 한 번 적용한다. 단순 작업이나 이미 검토한 결정은 건너뛴다.
+
 번들 계산기로 파일을 읽을 때는 [큰 파일을 읽기 전 확인](../ninjaassist/references/analysis.md#큰-파일을-읽기-전-확인)을 적용한다.
 
 보고서를 새로 쓰거나 실질적으로 보강할 때는 먼저 [보고서 작성 기준](../ninjaassist/references/analysis.md#보고서-작성-기준)을 읽는다.
